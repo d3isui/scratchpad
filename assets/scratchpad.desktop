@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ScratchPad
+GenericName=Digital Turntable
+Comment=Scratch with a game controller
+Exec=scratchpad
+Icon=scratchpad
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=dj;scratch;turntable;vinyl;gamepad;controller;

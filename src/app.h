@@ -1,0 +1,126 @@
+#pragma once
+#include <SDL3/SDL.h>
+#include <memory>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <string>
+#include <vector>
+
+#include "engine.h"
+#include "input.h"
+#include "sample.h"
+#include "settings.h"
+
+struct TracePoint {
+    double t;      // seconds since start
+    float pos;     // record position, seconds
+    float gain;    // fader gate 0..1
+    bool touched;
+};
+
+struct Toast {
+    std::string text;
+    double time;
+    bool error;
+};
+
+struct RecorderImpl;
+
+class App {
+public:
+    App();
+    ~App();
+
+    SDL_Window* window = nullptr;
+    AudioEngine engine;
+    InputSystem input;   // owned by the input thread (guard with inputMutex)
+    InputSystem ui;      // UI-thread snapshot of `input`, refreshed every frame
+    std::vector<TracePoint> uiTrace; // UI-thread copy of recent trace points, oldest first
+    std::mutex inputMutex;
+    Settings settings;
+    std::string settingsPath;
+
+    // Sample library. Removed samples go to the graveyard (never freed while the audio thread may read them).
+    std::vector<std::unique_ptr<Sample>> library;
+    std::vector<std::unique_ptr<Sample>> graveyard;
+    int deckIndex = -1;
+    int beatSource = -1; // -1 = built-in beat, otherwise a library index
+    float beatBpm = 90.0f;
+    std::unique_ptr<Sample> builtinBeat;
+
+    bool motorOn = false;
+    bool beatOn = false;
+    float pitch = 1.0f;
+    float rpm = 33.333f;
+    int audioDevice = -1;
+    int bufferFrames = 256;
+    int pitchRange = 1;        // 0 = +/-8%, 1 = +/-16%, 2 = +/-50%
+    float PitchSpan() const { return pitchRange == 0 ? 0.08f : pitchRange == 1 ? 0.16f : 0.5f; }
+
+    // Display preferences
+    float uiScale = 1.0f;      // user zoom on top of the monitor's DPI scale
+    int accent = 0;            // accent colour preset
+    float traceSeconds = 4.0f;
+    float waveSeconds = 3.0f;
+    bool tooltips = true;
+    bool showWelcome = false;  // first-run quick start
+    bool themeDirty = true;    // re-apply theme before the next frame
+
+    // Scratch trace (record position over time, TTM-style)
+    std::vector<TracePoint> trace;
+    size_t traceHead = 0;
+    size_t traceCount = 0;
+
+    std::vector<Toast> toasts;
+    std::string lastRecording;
+    double recordStart = 0;
+
+    void Init(bool loadUserState);
+    void Shutdown();
+    static double Now(); // seconds since app start
+
+    // Input runs on its own ~1 kHz thread so scratching never waits on rendering.
+    void StartInputThread();
+    void StopInputThread();
+    void PollMain();                 // UI thread: dropped/opened files, recorder
+    void BeginUiFrame(double now);   // snapshot input + trace for drawing
+    void EndUiFrame(bool mouseActive, double mouseDelta); // write UI edits back to the input thread
+
+    void LoadFile(const std::string& path, bool quiet = false);
+    void QueueFiles(const std::vector<std::string>& paths); // thread-safe (file dialog callback)
+    void OpenFileDialog();
+    void SelectDeck(int idx);
+    void RemoveSample(int idx);
+    void UseAsBeat(int idx); // -1 = built-in
+    void SetBeatBpm(float bpm);
+    void DoAction(Action a);
+    void ToggleMotor();
+    void ToggleBeat();
+    void ToggleRecord();
+    bool IsRecording() const;
+    void SetCue();
+    void JumpToCue();
+    void Seek(double frames);
+    void RestartAudio();
+    void PushToast(const std::string& text, bool error = false);
+    void SaveSettings();
+    void ResetSettings();      // everything back to defaults (library is kept)
+    static std::string SampleKey(const Sample& s) { return s.builtin ? "builtin:" + s.name : s.path; }
+    void OpenRecordingsFolder();
+
+    Sample* Deck() const { return deckIndex >= 0 && deckIndex < (int)library.size() ? library[deckIndex].get() : nullptr; }
+    Sample* Beat() const;
+    std::string RecordingsDir() const;
+
+private:
+    void ApplyBeat();
+    void LoadSettingsIntoState();
+    void InputLoop();
+    void PushTrace(double now);
+    std::thread inputThread_;
+    std::atomic<bool> inputRun_{false};
+    std::unique_ptr<RecorderImpl> rec_;
+    std::mutex pendingMutex_;
+    std::vector<std::string> pending_;
+};

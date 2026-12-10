@@ -1,0 +1,76 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04 # older glibc = the binary runs on more distros
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Self-test
+        run: ./build/scratchpad --selftest
+      - name: Package
+        run: |
+          VERSION=$(grep -oP 'project\(ScratchPad VERSION \K[0-9.]+' CMakeLists.txt)
+          mkdir -p dist/scratchpad
+          strip -o dist/scratchpad/scratchpad build/scratchpad
+          cp README.md LICENSE CHANGELOG.md assets/scratchpad.png assets/scratchpad.desktop dist/scratchpad/
+          tar -C dist -czf ScratchPad-$VERSION-linux-x86_64.tar.gz scratchpad
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ScratchPad-*-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build --config Release
+      - name: Self-test
+        run: |
+          $p = Start-Process -FilePath build\Release\scratchpad.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Package
+        run: |
+          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(ScratchPad VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist\scratchpad | Out-Null
+          Copy-Item build\Release\scratchpad.exe, README.md, LICENSE, CHANGELOG.md dist\scratchpad\
+          Compress-Archive -Path dist\scratchpad -DestinationPath "ScratchPad-$version-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ScratchPad-*-windows-x64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          fail_on_unmatched_files: true

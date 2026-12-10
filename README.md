@@ -1,0 +1,166 @@
+<p align="center">
+  <img src="assets/scratchpad.png" width="96" alt="ScratchPad icon">
+</p>
+
+<h1 align="center">ScratchPad</h1>
+
+<p align="center"><b>Scratch with a game controller.</b><br>
+An open-source digital turntable for Windows and Linux.</p>
+
+![ScratchPad](docs/screenshot.png)
+
+Load a sample, put your thumb on the stick and scratch, with a trigger working as the crossfader. ScratchPad turns any controller SDL3 recognizes (Xbox, PlayStation, Switch Pro, 8BitDo, GP2040-CE boards…) into a turntable with a crossfader.
+
+## Download
+
+Grab the latest build from **[Releases](../../releases)**:
+
+| Platform | File | Notes |
+|---|---|---|
+| Windows 10/11 (64-bit) | `ScratchPad-1.0.0-windows-x64.zip` | Unzip and run `scratchpad.exe`. No installer, no DLLs. |
+| Linux (x86-64) | `ScratchPad-1.0.0-linux-x86_64.tar.gz` | Extract and run `./scratchpad`. Needs glibc 2.35+ (Ubuntu 22.04 or newer). |
+
+Windows SmartScreen may warn because the executable isn't code-signed. Click *More info → Run anyway*.
+
+## Quick start
+
+1. **Plug in a controller.** It's picked up automatically, even while the app is running.
+2. **Roll the left stick around its rim.** That's *Circle mode*: the stick angle is the record. Clockwise pushes it forward.
+3. **Pull RT to cut** (or hold **A** / **Space**). The right trigger is your crossfader. Pull **LT** for a baby scratch.
+4. **Press Start** for a backing beat, and **Back** to record your session to WAV.
+
+No controller? Drag the record with the mouse and hold Space to cut.
+
+## Features
+
+**Scratching**
+- **Three scratch modes** (switch with the D-pad or keys 1–3):
+  - **Circle**: roll the stick around its rim. Unlimited travel, clean release. Feels the most like vinyl.
+  - **Position**: stick position = record position, like your hand on the record.
+  - **Speed**: stick deflection = record speed. Use it for nudges, spinbacks and rips.
+- **LT baby scratch** (pull = forward, release = back), or LT as a second fader.
+- **Crossfader** with Cut / Fast / Smooth curves, adjustable cut-in and cut softness, and sound on or off at rest.
+- **Turntable physics**: critically-damped hand tracking, motor start and brake times, momentum when you let go, 33/45 RPM, pitch ±8 / 16 / 50 %.
+
+**Sound**
+- Drag and drop **WAV, MP3 or FLAC**, plus four built-in synthesized sounds ("Ahhh" vocal, horn stab, kick + snare, tone), so it works with zero files.
+- Backing beat: a built-in boom-bap loop (60–140 BPM) or any sample as a loop.
+- Cubic interpolation, speed-aware anti-aliasing, DC blocking (a stopped record is silent) and a soft limiter.
+- **Record to WAV** with one button.
+
+**Interface**
+- Spinning platter, zoomable waveform with cue marker, live stick and trigger visualizers.
+- **Scratch trace**: record position over time, with sound-on and cut segments drawn differently (like turntablist TTM notation). It's useful for checking your timing.
+- Six accent colours, interface scaling, first-run quick start.
+
+**Fine-tuning** (Settings → Audio, Controller, Buttons, Feel, Fader, Display)
+
+![Settings](docs/settings.png)
+
+- **Every controller button can be remapped**, with two buttons per function.
+- **Controller**: scratch with the left or right stick, circle direction, deadzone, grab radius, release gap, speed-mode curve, rumble.
+- **Feel**: circle gearing, position throw, auto-grab, top speed, LT role and throw, hand response, motor start and brake, RPM, pitch range.
+- **Fader**: rest state, curve, cut-in, cut softness.
+- **Audio**: output device, buffer size (64–1024 frames), stop or loop at sample ends, soft limiter or hard clip.
+- **Display**: UI scale, accent colour, trace length, waveform zoom, tooltips.
+- Settings, loaded samples, cue points and window size are remembered. *About → Reset all settings* restores the defaults.
+
+## Default controls
+
+| Controller | Action |
+|---|---|
+| Left stick | Scratch (current mode) |
+| LT | Baby scratch (or fader / off) |
+| RT | Crossfader |
+| A (hold) | Cut |
+| LB / RB (hold) | Hand on record |
+| B | Motor start / stop |
+| X / Y | Set cue / back to cue |
+| D-pad left / right | Previous / next sample |
+| D-pad up / down | Scratch mode |
+| Start | Beat on / off |
+| Back | Record to WAV |
+
+| Keyboard | Action |
+|---|---|
+| Space (hold) | Cut |
+| Enter | Motor start / stop |
+| C / V | Set cue / back to cue |
+| ← / → | Previous / next sample |
+| ↑ / ↓, 1–3 | Scratch mode |
+| B | Beat on / off |
+| R | Record |
+| Ctrl+O | Add samples |
+
+On sliders: drag to change, Shift + drag for fine steps, scroll to nudge, double-click to reset.
+
+## Files and folders
+
+- **Samples:** anything in a `samples` folder next to the program or in the settings folder loads on startup. Samples you add are remembered.
+- **Settings:** `%APPDATA%\ScratchPad\ScratchPad\settings.ini` on Windows, `~/.local/share/ScratchPad/ScratchPad/settings.ini` on Linux.
+- **Recordings:** `Music/ScratchPad/` (falls back to the settings folder).
+
+## Building from source
+
+You need CMake 3.20+ and a C++17 compiler. SDL3, Dear ImGui and miniaudio are fetched automatically.
+
+### Linux
+
+```sh
+# Debian / Ubuntu build dependencies (for SDL3)
+sudo apt install build-essential cmake ninja-build git pkg-config \
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev \
+  libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+  libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/scratchpad
+
+# optional: install with a desktop entry and icon
+sudo cmake --install build
+```
+
+The native file picker uses the XDG desktop portal or `zenity`. Drag and drop always works.
+
+### Windows (Visual Studio 2022)
+
+```bat
+cmake -S . -B build
+cmake --build build --config Release
+build\Release\scratchpad.exe
+```
+
+### Cross-compiling for Windows from Linux
+
+```sh
+sudo apt install mingw-w64
+cmake -S . -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake
+cmake --build build-win
+```
+
+### Tests
+
+`scratchpad --selftest [out.wav]` runs scripted scratches through the real input and audio code without a window. It checks motor speed, hand tracking, fader gating and output sanity (no NaNs, no clicks). CI runs it on every push.
+
+## How it works
+
+| File | Role |
+|---|---|
+| `src/engine.*` | Audio thread. The platter is a critically-damped spring that follows the "hand" while touched and is driven by a motor with start and brake ramps when released. Catmull-Rom playback, speed-aware low-pass, DC blocker, ~0.6 ms fader gate. |
+| `src/input.*` | Turns sticks, triggers, buttons, mouse and keys into one "hand rotation" value plus a touch flag and fader gain. It runs on its own ~1 kHz thread, so scratching never waits on rendering. |
+| `src/ui.cpp` | The interface: Dear ImGui with custom-drawn widgets. |
+| `src/sample.*` | Decoding plus the built-in synthesized sounds. |
+| `src/app.*` | Library, settings, recording, threads. |
+
+## Roadmap
+
+- MIDI / HID output so the same controller can drive Mixxx
+- A dedicated RP2040 + rotary-encoder turntable controller
+- Per-sample cue banks and a "hamster" switch
+
+Contributions are welcome. Open an issue or a pull request.
+
+## License
+
+[MIT](LICENSE). Third-party components: SDL3 (zlib), Dear ImGui (MIT), miniaudio (public domain / MIT-0), Roboto and Cousine fonts (Apache 2.0).

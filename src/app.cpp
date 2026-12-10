@@ -1,0 +1,550 @@
+#include "app.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "miniaudio.h"
+
+static constexpr size_t kTraceSize = 16384;
+
+// ---------------------------------------------------------------------------
+// WAV recorder (drains the engine's ring on the UI thread)
+// ---------------------------------------------------------------------------
+struct RecorderImpl {
+    ma_encoder enc{};
+    SDL_IOStream* io = nullptr;
+    bool active = false;
+    uint64_t frames = 0;
+    std::string path;
+    std::vector<float> fbuf = std::vector<float>(16384);
+    std::vector<int16_t> sbuf = std::vector<int16_t>(16384);
+
+    static ma_result Write(ma_encoder* e, const void* p, size_t n, size_t* written) {
+        size_t w = SDL_WriteIO(static_cast<SDL_IOStream*>(e->pUserData), p, n);
+        if (written) *written = w;
+        return w == n ? MA_SUCCESS : MA_ERROR;
+    }
+    static ma_result Seek(ma_encoder* e, ma_int64 off, ma_seek_origin o) {
+        SDL_IOWhence wh = o == ma_seek_origin_start ? SDL_IO_SEEK_SET
+                        : o == ma_seek_origin_current ? SDL_IO_SEEK_CUR : SDL_IO_SEEK_END;
+        return SDL_SeekIO(static_cast<SDL_IOStream*>(e->pUserData), off, wh) < 0 ? MA_ERROR : MA_SUCCESS;
+    }
+    bool Start(const std::string& p, uint32_t sr) {
+        io = SDL_IOFromFile(p.c_str(), "wb");
+        if (!io) return false;
+        ma_encoder_config cfg = ma_encoder_config_init(ma_encoding_format_wav, ma_format_s16, 2, sr);
+        if (ma_encoder_init(&Write, &Seek, io, &cfg, &enc) != MA_SUCCESS) {
+            SDL_CloseIO(io);
+            io = nullptr;
+            return false;
+        }
+        path = p;
+        frames = 0;
+        active = true;
+        return true;
+    }
+    void Drain(FloatRing& ring) {
+        if (!active) return;
+        for (;;) {
+            size_t n = ring.Pop(fbuf.data(), fbuf.size());
+            n &= ~size_t(1);
+            if (n == 0) break;
+            for (size_t i = 0; i < n; ++i)
+                sbuf[i] = int16_t(std::lrint(std::clamp(fbuf[i], -1.0f, 1.0f) * 32767.0f));
+            ma_uint64 written = 0;
+            ma_encoder_write_pcm_frames(&enc, sbuf.data(), n / 2, &written);
+            frames += n / 2;
+        }
+    }
+    void Stop(FloatRing& ring) {
+        if (!active) return;
+        Drain(ring);
+        ma_encoder_uninit(&enc);
+        SDL_CloseIO(io);
+        io = nullptr;
+        active = false;
+    }
+};
+
+App::App() : rec_(std::make_unique<RecorderImpl>()) { trace.resize(kTraceSize); }
+App::~App() = default;
+
+Sample* App::Beat() const {
+    if (beatSource >= 0 && beatSource < (int)library.size()) return library[beatSource].get();
+    return builtinBeat.get();
+}
+
+void App::PushToast(const std::string& text, bool error) {
+    toasts.push_back({text, SDL_GetTicks() / 1000.0, error});
+    if (toasts.size() > 4) toasts.erase(toasts.begin());
+}
+
+// ---------------------------------------------------------------------------
+// Startup / shutdown
+// ---------------------------------------------------------------------------
+void App::Init(bool loadUserState) {
+    const uint32_t sr = engine.sampleRate;
+
+    if (char* pref = SDL_GetPrefPath("ScratchPad", "ScratchPad")) {
+        settingsPath = std::string(pref) + "settings.ini";
+        SDL_free(pref);
+    }
+    if (loadUserState && !settingsPath.empty()) settings.Load(settingsPath);
+    LoadSettingsIntoState();
+
+    library.push_back(SynthAhh(sr));
+    library.push_back(SynthHornStab(sr));
+    library.push_back(SynthKickSnare(sr));
+    library.push_back(SynthTone(sr));
+
+    if (loadUserState) {
+        // Auto-load anything in a "samples" folder next to the app or in the app-data folder.
+        std::vector<std::string> dirs;
+        if (const char* base = SDL_GetBasePath()) dirs.push_back(std::string(base) + "samples");
+        if (char* pref = SDL_GetPrefPath("ScratchPad", "ScratchPad")) {
+            dirs.push_back(std::string(pref) + "samples");
+            SDL_free(pref);
+        }
+        for (auto& d : dirs) {
+            int count = 0;
+            char** names = SDL_GlobDirectory(d.c_str(), "*", SDL_GLOB_CASEINSENSITIVE, &count);
+            if (!names) continue;
+            std::vector<std::string> files;
+            for (int i = 0; i < count; ++i) {
+                std::string n = names[i];
+                std::string lower = n;
+                for (auto& c : lower) c = char(SDL_tolower(c));
+                auto ends = [&](const char* ext) {
+                    size_t l = SDL_strlen(ext);
+                    return lower.size() > l && lower.compare(lower.size() - l, l, ext) == 0;
+                };
+                if (ends(".wav") || ends(".mp3") || ends(".flac")) files.push_back(d + "/" + n);
+            }
+            SDL_free(names);
+            std::sort(files.begin(), files.end());
+            for (auto& f : files) LoadFile(f, true);
+        }
+        for (auto& p : settings.samplePaths) LoadFile(p, true);
+    }
+
+    for (auto& sp : library) {
+        auto it = settings.cues.find(SampleKey(*sp));
+        if (it != settings.cues.end()) sp->cue = std::clamp(it->second * engine.sampleRate, 0.0, double(sp->frames - 1));
+    }
+    std::string deckName = settings.GetS("deck", "");
+    deckIndex = 0;
+    for (size_t i = 0; i < library.size(); ++i)
+        if (library[i]->name == deckName) deckIndex = int(i);
+    SelectDeck(deckIndex);
+
+    builtinBeat = SynthBeat(sr, beatBpm);
+    ApplyBeat();
+}
+
+void App::LoadSettingsIntoState() {
+    auto& c = input.cfg;
+    c.mode = ScratchMode(std::clamp(settings.GetI("mode", 0), 0, 2));
+    c.ltRole = LtRole(std::clamp(settings.GetI("lt_role", 0), 0, 2));
+    c.useRightStick = settings.GetB("right_stick", false);
+    c.positionAxisY = settings.GetB("position_axis_y", false);
+    c.positionAutoTouch = settings.GetB("position_auto_touch", true);
+    c.deadzone = settings.GetF("deadzone", c.deadzone);
+    c.engage = settings.GetF("engage", c.engage);
+    c.gearing = settings.GetF("gearing", c.gearing);
+    c.posRange = settings.GetF("position_range", c.posRange);
+    c.maxSpeed = settings.GetF("max_speed", c.maxSpeed);
+    c.trigRange = settings.GetF("trigger_range", c.trigRange);
+    c.faderIdleOpen = settings.GetB("fader_idle_open", true);
+    c.curve = FaderCurve(std::clamp(settings.GetI("fader_curve", 0), 0, 2));
+    c.cutIn = settings.GetF("fader_cut_in", c.cutIn);
+    c.circleReverse = settings.GetB("circle_reverse", false);
+    c.releaseGap = settings.GetF("release_gap", c.releaseGap);
+    c.speedCurve = settings.GetF("speed_curve", c.speedCurve);
+    c.rumble = settings.GetB("rumble", true);
+    for (int b = 0; b < kBindCount; ++b)
+        for (int k = 0; k < kBindSlots; ++k)
+            c.binds[b][k] = settings.GetI("bind_" + std::to_string(b) + "_" + std::to_string(k), c.binds[b][k]);
+    pitchRange = std::clamp(settings.GetI("pitch_range", 1), 0, 2);
+    uiScale = std::clamp(settings.GetF("ui_scale", 1.0f), 0.75f, 1.6f);
+    accent = std::clamp(settings.GetI("accent", 0), 0, 5);
+    traceSeconds = std::clamp(settings.GetF("trace_seconds", 4.0f), 1.0f, 8.0f);
+    waveSeconds = std::clamp(settings.GetF("wave_seconds", 3.0f), 0.5f, 20.0f);
+    tooltips = settings.GetB("tooltips", true);
+    showWelcome = !settings.GetB("welcomed", false);
+    engine.loopDeck = settings.GetB("loop_deck", false);
+    engine.faderRampMs = settings.GetF("fader_ramp_ms", 0.6f);
+    engine.limiter = settings.GetB("limiter", true);
+    themeDirty = true;
+    rpm = settings.GetF("rpm", 33.333f);
+    pitch = settings.GetF("pitch", 1.0f);
+    beatBpm = std::clamp(settings.GetF("beat_bpm", 90.0f), 60.0f, 140.0f);
+    audioDevice = settings.GetI("audio_device", -1);
+    bufferFrames = settings.GetI("buffer_frames", 256);
+    engine.deckVol = settings.GetF("deck_vol", 0.9f);
+    engine.beatVol = settings.GetF("beat_vol", 0.55f);
+    engine.masterVol = settings.GetF("master_vol", 0.85f);
+    engine.motorStart = settings.GetF("motor_start", 0.12f);
+    engine.motorStop = settings.GetF("motor_stop", 0.35f);
+    engine.response = settings.GetF("response", 70.0f);
+    engine.rpm = rpm;
+    engine.pitch = pitch;
+}
+
+void App::SaveSettings() {
+    if (settingsPath.empty()) return;
+    auto& c = input.cfg;
+    settings.SetI("mode", int(c.mode));
+    settings.SetI("lt_role", int(c.ltRole));
+    settings.SetB("right_stick", c.useRightStick);
+    settings.SetB("position_axis_y", c.positionAxisY);
+    settings.SetB("position_auto_touch", c.positionAutoTouch);
+    settings.SetF("deadzone", c.deadzone);
+    settings.SetF("engage", c.engage);
+    settings.SetF("gearing", c.gearing);
+    settings.SetF("position_range", c.posRange);
+    settings.SetF("max_speed", c.maxSpeed);
+    settings.SetF("trigger_range", c.trigRange);
+    settings.SetB("fader_idle_open", c.faderIdleOpen);
+    settings.SetI("fader_curve", int(c.curve));
+    settings.SetF("fader_cut_in", c.cutIn);
+    settings.SetB("circle_reverse", c.circleReverse);
+    settings.SetF("release_gap", c.releaseGap);
+    settings.SetF("speed_curve", c.speedCurve);
+    settings.SetB("rumble", c.rumble);
+    for (int b = 0; b < kBindCount; ++b)
+        for (int k = 0; k < kBindSlots; ++k)
+            settings.SetI("bind_" + std::to_string(b) + "_" + std::to_string(k), c.binds[b][k]);
+    settings.SetI("pitch_range", pitchRange);
+    settings.SetF("ui_scale", uiScale);
+    settings.SetI("accent", accent);
+    settings.SetF("trace_seconds", traceSeconds);
+    settings.SetF("wave_seconds", waveSeconds);
+    settings.SetB("tooltips", tooltips);
+    settings.SetB("welcomed", !showWelcome || settings.GetB("welcomed", false));
+    settings.SetB("loop_deck", engine.loopDeck);
+    settings.SetF("fader_ramp_ms", engine.faderRampMs);
+    settings.SetB("limiter", engine.limiter);
+    settings.SetF("rpm", rpm);
+    settings.SetF("pitch", pitch);
+    settings.SetF("beat_bpm", beatBpm);
+    settings.SetI("audio_device", audioDevice);
+    settings.SetI("buffer_frames", bufferFrames);
+    settings.SetF("deck_vol", engine.deckVol);
+    settings.SetF("beat_vol", engine.beatVol);
+    settings.SetF("master_vol", engine.masterVol);
+    settings.SetF("motor_start", engine.motorStart);
+    settings.SetF("motor_stop", engine.motorStop);
+    settings.SetF("response", engine.response);
+    if (Sample* d = Deck()) settings.SetS("deck", d->name);
+    settings.samplePaths.clear();
+    for (auto& s : library) {
+        if (!s->builtin && !s->path.empty()) settings.samplePaths.push_back(s->path);
+        double cue = s->cue.load() / engine.sampleRate;
+        if (cue > 0.0005) settings.cues[SampleKey(*s)] = cue;
+        else settings.cues.erase(SampleKey(*s));
+    }
+    settings.Save(settingsPath);
+}
+
+void App::ResetSettings() {
+    int keepW = settings.GetI("win_w", 0), keepH = settings.GetI("win_h", 0);
+    settings.Clear();
+    settings.SetB("welcomed", true);
+    if (keepW > 0) { settings.SetI("win_w", keepW); settings.SetI("win_h", keepH); }
+    {
+        std::lock_guard<std::mutex> lock(inputMutex);
+        input.cfg = InputConfig();
+        LoadSettingsIntoState();
+        ui.cfg = input.cfg;
+    }
+    for (auto& s : library) s->cue = 0.0;
+    if (builtinBeat) graveyard.push_back(std::move(builtinBeat));
+    builtinBeat = SynthBeat(engine.sampleRate, beatBpm);
+    ApplyBeat();
+    RestartAudio();
+    PushToast("All settings reset to defaults");
+}
+
+void App::Shutdown() {
+    StopInputThread();
+    if (IsRecording()) ToggleRecord();
+    engine.Stop();
+    input.Shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Library
+// ---------------------------------------------------------------------------
+void App::LoadFile(const std::string& path, bool quiet) {
+    for (size_t i = 0; i < library.size(); ++i) {
+        if (library[i]->path == path) {
+            if (!quiet) SelectDeck(int(i));
+            return;
+        }
+    }
+    std::string err;
+    auto s = LoadSampleFile(path, engine.sampleRate, err);
+    if (!s) {
+        if (!quiet) PushToast(err, true);
+        return;
+    }
+    std::string name = s->name;
+    auto cueIt = settings.cues.find(SampleKey(*s));
+    if (cueIt != settings.cues.end()) s->cue = std::clamp(cueIt->second * engine.sampleRate, 0.0, double(s->frames - 1));
+    library.push_back(std::move(s));
+    if (!quiet) {
+        SelectDeck(int(library.size()) - 1);
+        PushToast("Loaded " + name);
+    }
+}
+
+void App::QueueFiles(const std::vector<std::string>& paths) {
+    std::lock_guard<std::mutex> lock(pendingMutex_);
+    pending_.insert(pending_.end(), paths.begin(), paths.end());
+}
+
+static void SDLCALL OnFileDialog(void* userdata, const char* const* files, int) {
+    if (!files) return;
+    std::vector<std::string> v;
+    for (int i = 0; files[i]; ++i) v.emplace_back(files[i]);
+    static_cast<App*>(userdata)->QueueFiles(v);
+}
+
+void App::OpenFileDialog() {
+    static const SDL_DialogFileFilter filters[] = {
+        {"Audio files", "wav;mp3;flac"},
+        {"All files", "*"},
+    };
+    SDL_ShowOpenFileDialog(OnFileDialog, this, window, filters, 2, nullptr, true);
+}
+
+void App::SelectDeck(int idx) {
+    if (library.empty()) return;
+    idx = std::clamp(idx, 0, int(library.size()) - 1);
+    deckIndex = idx;
+    engine.deckSample.store(library[idx].get(), std::memory_order_release);
+}
+
+void App::RemoveSample(int idx) {
+    if (idx < 0 || idx >= (int)library.size() || library.size() <= 1) return;
+    Sample* removed = library[idx].get();
+    bool wasDeck = idx == deckIndex;
+    bool wasBeat = idx == beatSource;
+    graveyard.push_back(std::move(library[idx]));
+    library.erase(library.begin() + idx);
+    if (beatSource > idx) beatSource--;
+    if (wasBeat) beatSource = -1;
+    if (deckIndex > idx) deckIndex--;
+    if (wasDeck) SelectDeck(std::min(idx, int(library.size()) - 1));
+    else SelectDeck(deckIndex);
+    ApplyBeat();
+    (void)removed;
+}
+
+void App::UseAsBeat(int idx) {
+    beatSource = idx;
+    ApplyBeat();
+    if (Sample* b = Beat()) PushToast("Beat: " + b->name);
+}
+
+void App::SetBeatBpm(float bpm) {
+    bpm = std::clamp(std::round(bpm), 60.0f, 140.0f);
+    if (builtinBeat && std::fabs(bpm - beatBpm) < 0.5f) return;
+    beatBpm = bpm;
+    if (builtinBeat) graveyard.push_back(std::move(builtinBeat));
+    builtinBeat = SynthBeat(engine.sampleRate, beatBpm);
+    ApplyBeat();
+}
+
+void App::ApplyBeat() { engine.beatSample.store(Beat(), std::memory_order_release); }
+
+// ---------------------------------------------------------------------------
+// Transport
+// ---------------------------------------------------------------------------
+void App::ToggleMotor() {
+    motorOn = !motorOn;
+    engine.motorOn = motorOn;
+}
+
+void App::ToggleBeat() {
+    beatOn = !beatOn;
+    if (beatOn) engine.beatRestartSeq.fetch_add(1);
+    engine.beatPlaying = beatOn;
+}
+
+void App::Seek(double frames) {
+    engine.seekPos.store(frames);
+    engine.seekSeq.fetch_add(1);
+}
+
+void App::SetCue() {
+    if (Sample* d = Deck()) {
+        d->cue.store(engine.outPos.load());
+        PushToast("Cue set");
+        std::lock_guard<std::mutex> lock(inputMutex);
+        input.Rumble(0.25f, 40);
+    }
+}
+
+void App::JumpToCue() {
+    if (Sample* d = Deck()) {
+        motorOn = false;
+        engine.motorOn = false;
+        Seek(d->cue.load());
+    }
+}
+
+std::string App::RecordingsDir() const {
+    std::string dir;
+    if (const char* music = SDL_GetUserFolder(SDL_FOLDER_MUSIC)) dir = std::string(music) + "ScratchPad";
+    if (dir.empty() || !SDL_CreateDirectory(dir.c_str())) {
+        if (char* pref = SDL_GetPrefPath("ScratchPad", "ScratchPad")) {
+            dir = std::string(pref) + "recordings";
+            SDL_free(pref);
+            SDL_CreateDirectory(dir.c_str());
+        }
+    }
+    return dir;
+}
+
+bool App::IsRecording() const { return rec_->active; }
+
+void App::ToggleRecord() {
+    if (rec_->active) {
+        engine.recording = false;
+        rec_->Stop(engine.recordRing);
+        lastRecording = rec_->path;
+        double secs = double(rec_->frames) / engine.sampleRate;
+        char buf[96];
+        SDL_snprintf(buf, sizeof(buf), "Saved %.1fs recording", secs);
+        PushToast(buf);
+        return;
+    }
+    std::string dir = RecordingsDir();
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    SDL_DateTime dt{};
+    SDL_TimeToDateTime(now, &dt, true);
+    char name[96];
+    SDL_snprintf(name, sizeof(name), "/scratch-%04d%02d%02d-%02d%02d%02d.wav", dt.year, dt.month, dt.day, dt.hour,
+                 dt.minute, dt.second);
+    engine.recordRing.Clear();
+    if (!rec_->Start(dir + name, engine.sampleRate)) {
+        PushToast("Could not create recording file", true);
+        return;
+    }
+    recordStart = SDL_GetTicks() / 1000.0;
+    engine.recording = true;
+}
+
+void App::OpenRecordingsFolder() {
+    std::string dir = RecordingsDir();
+    std::string url = "file:///" + (dir.size() && dir[0] == '/' ? dir.substr(1) : dir);
+    SDL_OpenURL(url.c_str());
+}
+
+void App::RestartAudio() {
+    if (!engine.Start(audioDevice, uint32_t(bufferFrames))) PushToast("Audio device failed to start", true);
+}
+
+void App::DoAction(Action a) {
+    switch (a) {
+        case Action::MotorToggle: ToggleMotor(); break;
+        case Action::SetCue: SetCue(); break;
+        case Action::JumpCue: JumpToCue(); break;
+        case Action::PrevSample: SelectDeck((deckIndex - 1 + int(library.size())) % int(library.size())); break;
+        case Action::NextSample: SelectDeck((deckIndex + 1) % int(library.size())); break;
+        case Action::PrevMode:
+        case Action::NextMode: {
+            std::lock_guard<std::mutex> lock(inputMutex);
+            int step = a == Action::NextMode ? 1 : 2;
+            input.cfg.mode = ScratchMode((int(input.cfg.mode) + step) % 3);
+            ui.cfg.mode = input.cfg.mode;
+            break;
+        }
+        case Action::BeatToggle: ToggleBeat(); break;
+        case Action::RecordToggle: ToggleRecord(); break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Threads & polling
+// ---------------------------------------------------------------------------
+double App::Now() {
+    static const Uint64 t0 = SDL_GetPerformanceCounter();
+    return double(SDL_GetPerformanceCounter() - t0) / double(SDL_GetPerformanceFrequency());
+}
+
+void App::StartInputThread() {
+    if (inputRun_) return;
+    inputRun_ = true;
+    inputThread_ = std::thread([this] { InputLoop(); });
+}
+
+void App::StopInputThread() {
+    if (!inputRun_) return;
+    inputRun_ = false;
+    if (inputThread_.joinable()) inputThread_.join();
+}
+
+void App::InputLoop() {
+    double last = Now();
+    while (inputRun_) {
+        double now = Now();
+        {
+            std::lock_guard<std::mutex> lock(inputMutex);
+            if (!input.simulate) SDL_UpdateGamepads();
+            input.Update(now, std::clamp(now - last, 0.0, 0.05), engine);
+            PushTrace(now);
+        }
+        last = now;
+        double wait = 0.001 - (Now() - now);
+        if (wait > 0.00005) SDL_DelayPrecise(Uint64(wait * 1e9));
+    }
+}
+
+void App::PushTrace(double now) {
+    // The engine publishes its position once per audio block; extrapolate between blocks
+    // so the trace is smooth instead of a staircase.
+    static double lastPos = -1, lastChange = 0;
+    double pos = engine.outPos.load();
+    if (pos != lastPos) { lastPos = pos; lastChange = now; }
+    double blockSecs = double(std::max<uint32_t>(engine.PeriodFrames(), 64)) / engine.sampleRate;
+    double ahead = std::min(now - lastChange, blockSecs);
+    TracePoint& p = trace[traceHead];
+    p.t = now;
+    p.pos = float(pos / engine.sampleRate + engine.outVel.load() * ahead);
+    p.gain = engine.outGain.load();
+    p.touched = input.touched;
+    traceHead = (traceHead + 1) % trace.size();
+    traceCount = std::min(traceCount + 1, trace.size());
+}
+
+void App::BeginUiFrame(double now) {
+    std::lock_guard<std::mutex> lock(inputMutex);
+    ui = input;
+    uiTrace.clear();
+    size_t n = trace.size();
+    size_t count = 0;
+    while (count < traceCount && now - trace[(traceHead + n - 1 - count) % n].t < 4.5) ++count;
+    for (size_t i = count; i-- > 0;) uiTrace.push_back(trace[(traceHead + n - 1 - i) % n]);
+}
+
+void App::EndUiFrame(bool mouseActive, double mouseDelta) {
+    engine.rpm = rpm;
+    engine.pitch = pitch;
+    std::lock_guard<std::mutex> lock(inputMutex);
+    input.cfg = ui.cfg;
+    input.keyCut = ui.keyCut;
+    input.MouseScratch(mouseActive, mouseDelta);
+}
+
+void App::PollMain() {
+    std::vector<std::string> files;
+    {
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        files.swap(pending_);
+    }
+    for (auto& f : files) LoadFile(f, false);
+    rec_->Drain(engine.recordRing);
+}
