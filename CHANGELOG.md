@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 (2026-12-14)
+
+- **Beat Lab:** a complete beat maker, replacing the old single built-in loop.
+  - Generator for Boom bap, Lo-fi, Trap, Funk and Electro: drums, bass, chords and keys, with re-roll, variation
+    and fill
+  - Sample-accurate sequencer: swing, humanize, velocity, chance, rolls, hat choke, 1-4 bar patterns
+  - Five synthesized drum kits (8 voices each, tune/decay/tone/pan/reverb), or any library sample per drum
+  - Bass synth (Sub / Saw / Square / 808, filter, glide) with a piano roll
+  - Keys (Electric piano / Pad / Organ) with a chord progression editor in 6 scales and any key
+  - 8 pattern slots with bar-synced switching and a song chain
+  - Mixer (volume, mute, solo) and beat bus FX: filter, drive, glue, reverb, vinyl crackle
+  - Undo/redo, `.spbeat` save/open with autosave, seamless WAV loop export into the sample library
+  - Previous/next pattern can be mapped to controller or turntable buttons (L3/R3 on the turntable)
+
 ## 1.1.0 (2026-12-14)
 
 - **Hardware turntable support:** the app connects to the ScratchPad Turntable (RP2040 + rotary encoder) over USB

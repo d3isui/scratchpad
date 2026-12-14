@@ -44,7 +44,7 @@ No controller? Drag the record with the mouse and hold Space to cut.
 
 **Sound**
 - Drag and drop **WAV, MP3 or FLAC**, plus four built-in synthesized sounds ("Ahhh" vocal, horn stab, kick + snare, tone), so it works with zero files.
-- Backing beat: a built-in boom-bap loop (60–140 BPM) or any sample as a loop.
+- **Beat Lab**: a full beat maker for the backing beat (see below), or use any sample as a loop.
 - Cubic interpolation, speed-aware anti-aliasing, DC blocking (a stopped record is silent) and a soft limiter.
 - **Record to WAV** with one button.
 
@@ -52,6 +52,39 @@ No controller? Drag the record with the mouse and hold Space to cut.
 - Spinning platter, zoomable waveform with cue marker, live stick and trigger visualizers.
 - **Scratch trace**: record position over time, with sound-on and cut segments drawn differently (like turntablist TTM notation). It's useful for checking your timing.
 - Six accent colours, interface scaling, first-run quick start.
+
+**Beat Lab** (switch views at the top)
+
+![Beat Lab](docs/beatlab.png)
+
+- **Generator:**
+  - *New beat* writes a complete beat in one of five styles: Boom bap, Lo-fi, Trap, Funk or Electro. That covers
+    drums, bass line, chord progression and keys, plus the sounds, tempo, swing and key.
+  - *Re-roll* regenerates just the drums, the bass or the chords.
+  - *Variation* and *Fill* write new patterns based on the current one.
+- **Sequencer:**
+  - Real-time and sample-accurate, at 1–4 bars of 16th notes.
+  - Swing, humanize, per-step velocity, chance and rolls (2–4 hits).
+  - The closed hat chokes the open hat.
+- **Tracks:**
+  - Eight synthesized drum voices (kick, snare, clap, closed/open hat, rim, tom, perc) from five kits. Each voice has
+    tune, decay, tone, level, pan and reverb send, or can be swapped for any sample in your library.
+  - **Bass** with Sub, Saw, Square or 808 sounds, filter, envelope, glide/slides and drive. It has a piano-roll
+    editor that highlights the chord roots.
+  - **Keys** with Electric piano, Pad or Organ sounds and a chord progression per half bar (triads, 7ths, 9ths in
+    any key and in six scales).
+- **Patterns:** eight pattern slots (A–H) that switch on the bar line, plus a **song chain** (e.g. A A B C).
+  Copy, paste and clear.
+- **Mixer + FX:**
+  - Volume, mute and solo per track.
+  - Beat bus with DJ filter, drive, glue compression, reverb and vinyl crackle.
+- **Files:**
+  - Save and open `.spbeat` files; your current beat is autosaved.
+  - **Export WAV** renders a seamless loop of the pattern or chain and adds it to your samples, so you can even
+    scratch your own beat.
+- **Undo / redo** for every edit.
+- Patterns can be switched from the controller or turntable: map *Previous/Next beat pattern*. They're on L3 and R3
+  on the turntable by default.
 
 **Fine-tuning** (Settings → Audio, Controller, Turntable, Buttons, Feel, Fader, Display)
 
@@ -93,13 +126,17 @@ No controller? Drag the record with the mouse and hold Space to cut.
 | R | Record |
 | Ctrl+O | Add samples |
 
+In **Beat Lab**: Space play/stop, 1–8 pick a pattern, Ctrl+Z / Ctrl+Shift+Z undo/redo, Ctrl+S save, Ctrl+E export.
+In the step grid: click to toggle (drag to paint), right-click for accent or ghost, Shift+click for a roll.
+
 On sliders: drag to change, Shift + drag for fine steps, scroll to nudge, double-click to reset.
 
 ## Files and folders
 
 - **Samples:** anything in a `samples` folder next to the program or in the settings folder loads on startup. Samples you add are remembered.
 - **Settings:** `%APPDATA%\ScratchPad\ScratchPad\settings.ini` on Windows, `~/.local/share/ScratchPad/ScratchPad/settings.ini` on Linux.
-- **Recordings:** `Music/ScratchPad/` (falls back to the settings folder).
+- **Recordings and exported beats:** `Music/ScratchPad/` (falls back to the settings folder).
+- **Beats:** `.spbeat` files in the `beats` subfolder of the settings folder (including the autosaved `current.spbeat`).
 
 ## Building from source
 
@@ -153,6 +190,8 @@ cmake --build build-win
 | `src/midi_turntable.*` | USB MIDI input for the ScratchPad Turntable (via RtMidi), with hot-plug. |
 | `src/ui.cpp` | The interface: Dear ImGui with custom-drawn widgets. |
 | `src/sample.*` | Decoding plus the built-in synthesized sounds. |
+| `src/beat/*` | Beat Lab: data model and `.spbeat` files, drum kits, style generator, real-time sequencer with bass/keys synths and FX, studio (undo, snapshots, export). |
+| `src/ui_beat.cpp` | The Beat Lab screen. |
 | `src/app.*` | Library, settings, recording, threads. |
 
 ## Hardware turntable

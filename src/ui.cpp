@@ -1,4 +1,4 @@
-#define IMGUI_DEFINE_MATH_OPERATORS
+#include "ui_common.h"
 #include "ui.h"
 
 #include <algorithm>
@@ -32,10 +32,10 @@ const ImU32 rec = IM_COL32(239, 68, 68, 255);
 const ImU32 green = IM_COL32(74, 222, 128, 255);
 } // namespace col
 
-static ImU32 WithAlpha(ImU32 c, float a) {
+ImU32 WithAlpha(ImU32 c, float a) {
     return (c & 0x00FFFFFF) | (ImU32(std::clamp(a, 0.0f, 1.0f) * 255.0f) << IM_COL32_A_SHIFT);
 }
-static ImVec4 V4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
+ImVec4 V4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
 
 struct UiState {
     float s = 1.0f; // DPI scale
@@ -58,8 +58,10 @@ struct UiState {
     double resetArmedUntil = 0;
 };
 static UiState g;
+ImFont* UiFont() { return g.ui; }
+ImFont* MonoFont() { return g.mono; }
 
-static float S(float v) { return v * g.s; }
+float S(float v) { return v * g.s; }
 
 struct AccentPreset { const char* name; ImU32 c; };
 static const AccentPreset kAccents[] = {
@@ -152,7 +154,7 @@ void UiCaptureButton(App& app, int button) {
     g.rebindBind = g.rebindSlot = -1;
 }
 
-static void Tip(const char* text) {
+void Tip(const char* text) {
     if (g.tooltips) ImGui::SetTooltip("%s", text);
 }
 
@@ -167,9 +169,9 @@ static void RotateVerts(ImDrawList* dl, int start, ImVec2 c, float ang) {
     }
 }
 
-static float TextWidth(ImFont* f, float size, const char* t) { return f->CalcTextSizeA(size, FLT_MAX, 0, t).x; }
+float TextWidth(ImFont* f, float size, const char* t) { return f->CalcTextSizeA(size, FLT_MAX, 0, t).x; }
 
-static void SpacedText(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, const char* t, float spacing) {
+void SpacedText(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 c, const char* t, float spacing) {
     for (const char* q = t; *q; ++q) {
         dl->AddText(f, size, p, c, q, q + 1);
         p.x += f->CalcTextSizeA(size, FLT_MAX, 0, q, q + 1).x + spacing;
@@ -181,14 +183,14 @@ static float SpacedWidth(ImFont* f, float size, const char* t, float spacing) {
     return w - spacing;
 }
 
-static void SectionHeader(const char* label) {
+void SectionHeader(const char* label) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
     SpacedText(dl, g.ui, S(11.5f), p, col::dim, label, S(1.6f));
     ImGui::Dummy(ImVec2(1, S(14)));
 }
 
-static bool PillButton(const char* id, const char* label, ImVec2 size, bool active, ImU32 activeCol) {
+bool PillButton(const char* id, const char* label, ImVec2 size, bool active, ImU32 activeCol) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton(id, size);
     bool hov = ImGui::IsItemHovered();
@@ -204,7 +206,7 @@ static bool PillButton(const char* id, const char* label, ImVec2 size, bool acti
 }
 
 // Segmented control. Returns true if changed.
-static bool Segmented(const char* id, const char* const* labels, int n, int* cur, float width = -1) {
+bool Segmented(const char* id, const char* const* labels, int n, int* cur, float width) {
     if (width < 0) width = ImGui::GetContentRegionAvail().x;
     float h = S(30);
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -241,8 +243,7 @@ static bool Segmented(const char* id, const char* const* labels, int n, int* cur
 
 // Slim custom slider: label + value on one line, a thin track below.
 // Drag is relative (Shift = fine), double-click resets, mouse wheel nudges.
-static bool LabeledSlider(const char* label, float* v, float mn, float mx, const char* fmt, float def,
-                          const char* tip = nullptr) {
+bool LabeledSlider(const char* label, float* v, float mn, float mx, const char* fmt, float def, const char* tip) {
     float w = ImGui::GetContentRegionAvail().x;
     float h = S(34);
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -302,8 +303,16 @@ static std::string FmtTime(double secs) {
 // ---------------------------------------------------------------------------
 // Keyboard
 // ---------------------------------------------------------------------------
+void BeatLabKeys(App& app);
+void DrawBeatLab(App& app, ImVec2 a, ImVec2 b, double now);
+
 void UiHandleKeys(App& app) {
     ImGuiIO& io = ImGui::GetIO();
+    if (app.view == 1) {
+        app.ui.keyCut = false;
+        BeatLabKeys(app);
+        return;
+    }
     if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) { app.ui.keyCut = false; return; }
     app.ui.keyCut = ImGui::IsKeyDown(ImGuiKey_Space);
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) app.DoAction(Action::MotorToggle);
@@ -340,6 +349,12 @@ static void DrawTopBar(App& app, ImVec2 p0, ImVec2 p1, double now) {
     SpacedText(dl, g.ui, S(16), ImVec2(p0.x + S(50), cy - S(9)), col::text, "SCRATCHPAD", S(3.2f));
     float tw = SpacedWidth(g.ui, S(16), "SCRATCHPAD", S(3.2f));
     dl->AddText(g.mono, S(11.5f), ImVec2(p0.x + S(58) + tw, cy - S(5)), col::faint, "v" SCRATCHPAD_VERSION);
+    {
+        static const char* views[] = {"Turntable", "Beat Lab"};
+        float vw = TextWidth(g.mono, S(11.5f), "v" SCRATCHPAD_VERSION);
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + S(74) + tw + vw, cy - S(15)));
+        Segmented("view", views, 2, &app.view, S(200));
+    }
 
     // Controller status pill (centered)
     std::string ctl;
@@ -350,7 +365,7 @@ static void DrawTopBar(App& app, ImVec2 p0, ImVec2 p1, double now) {
     else ctl = "No controller - mouse & keys active";
     float fs = S(13.5f);
     float pw = TextWidth(g.ui, fs, ctl.c_str()) + S(38);
-    ImVec2 pp(p0.x + (p1.x - p0.x - pw) * 0.5f, cy - S(14));
+    ImVec2 pp(std::max(p0.x + (p1.x - p0.x - pw) * 0.5f, p0.x + S(350) + tw), cy - S(14));
     dl->AddRectFilled(pp, pp + ImVec2(pw, S(28)), col::panel, S(14));
     dl->AddRect(pp, pp + ImVec2(pw, S(28)), col::border, S(14));
     bool live = app.ui.connected || app.ui.simulate || app.ui.ttConnected;
@@ -452,8 +467,14 @@ static void DrawLeftPanel(App& app, double now) {
     if (PillButton("##beat", app.beatOn ? "Stop beat" : "Play beat", ImVec2(S(110), S(32)), app.beatOn, col::teal))
         app.ToggleBeat();
     // loop progress
-    if (Sample* b = app.Beat()) {
-        float frac = b->frames ? float(app.engine.outBeatPos.load() / b->frames) : 0;
+    if (app.beatSource < 0 || app.Beat()) {
+        float frac = 0;
+        if (app.beatSource < 0) {
+            int len = std::max(1, app.studio->PlayingLength());
+            frac = (app.studio->seq.playStep.load() + 0.5f) / len;
+        } else if (Sample* b = app.Beat()) {
+            frac = b->frames ? float(app.engine.outBeatPos.load() / b->frames) : 0;
+        }
         ImVec2 a = bp + ImVec2(S(122), S(13));
         float lw = w - S(122);
         for (int k = 0; k < 8; ++k) {
@@ -462,10 +483,10 @@ static void DrawLeftPanel(App& app, double now) {
             dl->AddCircleFilled(ImVec2(kx, a.y + S(3)), lit ? S(4.5f) : S(3), lit ? col::teal : col::panel3, 12);
         }
     }
-    std::string srcName = app.beatSource < 0 ? "Built-in boom bap" : app.library[app.beatSource]->name;
+    std::string srcName = app.beatSource < 0 ? "Beat Lab" : app.library[app.beatSource]->name;
     ImGui::SetNextItemWidth(w);
     if (ImGui::BeginCombo("##beatsrc", srcName.c_str())) {
-        if (ImGui::Selectable("Built-in boom bap", app.beatSource < 0)) app.UseAsBeat(-1);
+        if (ImGui::Selectable("Beat Lab", app.beatSource < 0)) app.UseAsBeat(-1);
         for (int i = 0; i < (int)app.library.size(); ++i) {
             ImGui::PushID(i);
             if (ImGui::Selectable(app.library[i]->name.c_str(), app.beatSource == i)) app.UseAsBeat(i);
@@ -474,8 +495,9 @@ static void DrawLeftPanel(App& app, double now) {
         ImGui::EndCombo();
     }
     if (app.beatSource < 0) {
-        float bpm = app.beatBpm;
-        if (LabeledSlider("Tempo", &bpm, 60, 140, "%.0f BPM", 90)) app.SetBeatBpm(bpm);
+        float bpm = app.studio->proj.bpm;
+        if (LabeledSlider("Tempo", &bpm, 50, 200, "%.1f BPM", 90)) app.SetBeatBpm(bpm);
+        if (app.view == 0 && PillButton("##openlab", "Edit in Beat Lab", ImVec2(w, S(28)), false, col::accent)) app.view = 1;
     }
     float bv = app.engine.beatVol;
     if (LabeledSlider("Beat level", &bv, 0, 1, "%.2f", 0.55f)) app.engine.beatVol = bv;
@@ -1013,13 +1035,13 @@ static void DrawRightPanel(App& app) {
 // ---------------------------------------------------------------------------
 // Settings window (tabbed)
 // ---------------------------------------------------------------------------
-static void Note(const char* text) {
+void Note(const char* text) {
     ImGui::PushStyleColor(ImGuiCol_Text, V4(col::faint));
     ImGui::TextWrapped("%s", text);
     ImGui::PopStyleColor();
 }
 
-static void Gap(float px = 8) { ImGui::Dummy(ImVec2(1, S(px))); }
+void Gap(float px) { ImGui::Dummy(ImVec2(1, S(px))); }
 
 static void TabAudio(App& app) {
     SectionHeader("OUTPUT DEVICE");
@@ -1555,11 +1577,16 @@ void UiDraw(App& app, double now) {
     ImGui::BeginChild("left", ImVec2(leftW, y1 - y0), ImGuiChildFlags_Borders);
     DrawLeftPanel(app, now);
     ImGui::EndChild();
-    ImGui::SetCursorScreenPos(ImVec2(ds.x - pad - rightW, y0));
-    ImGui::BeginChild("right", ImVec2(rightW, y1 - y0), ImGuiChildFlags_Borders);
-    DrawRightPanel(app);
-    ImGui::EndChild();
+    if (app.view == 0) {
+        ImGui::SetCursorScreenPos(ImVec2(ds.x - pad - rightW, y0));
+        ImGui::BeginChild("right", ImVec2(rightW, y1 - y0), ImGuiChildFlags_Borders);
+        DrawRightPanel(app);
+        ImGui::EndChild();
+    }
     ImGui::PopStyleVar();
+    if (app.view == 1) {
+        DrawBeatLab(app, ImVec2(pad + leftW + pad, y0), ImVec2(ds.x - pad, y1), now);
+    } else {
 
     // Center column
     float cx0 = pad + leftW + pad, cx1 = ds.x - pad - rightW - pad;
@@ -1576,6 +1603,7 @@ void UiDraw(App& app, double now) {
     DrawPlatter(app, pc, R);
     DrawTransport(app, ImVec2(cx0, platBot + S(4)), cw);
     DrawTrace(app, ImVec2(cx0, y1 - traceH), ImVec2(cx1, y1), now);
+    }
 
     // Status bar
     float sy = ds.y - statusH;

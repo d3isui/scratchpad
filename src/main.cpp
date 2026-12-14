@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
     double quitAfter = -1; // --quit-after N: run normally, then exit cleanly (smoke tests)
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--selftest")) return RunSelfTest(i + 1 < argc ? argv[i + 1] : nullptr);
+        if (!std::strcmp(argv[i], "--render-styles") && i + 1 < argc) { int RenderStyleDemo(const char*); return RenderStyleDemo(argv[i + 1]); }
         if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
         if (!std::strcmp(argv[i], "--demo")) demo = true;
         if (!std::strcmp(argv[i], "--quit-after") && i + 1 < argc) quitAfter = std::atof(argv[++i]);
@@ -135,6 +136,8 @@ int main(int argc, char** argv) {
     if (screenshot) {
         app.showWelcome = SDL_getenv("SCRATCHPAD_SHOT_WELCOME") != nullptr;
         app.tooltips = false;
+        if (const char* v = SDL_getenv("SCRATCHPAD_SHOT_VIEW")) app.view = SDL_atoi(v);
+        if (const char* t = SDL_getenv("SCRATCHPAD_SHOT_TRACK")) { void BeatLabSelectTrack(int); BeatLabSelectTrack(SDL_atoi(t)); }
         if (const char* a = SDL_getenv("SCRATCHPAD_SHOT_ACCENT")) { app.accent = SDL_atoi(a); app.themeDirty = true; }
         app.ToggleBeat();
         if (Sample* d = app.Deck()) { d->cue = 0.3 * app.engine.sampleRate; app.Seek(d->cue); }

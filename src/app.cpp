@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 
 #include "clock.h"
@@ -57,6 +58,13 @@ struct RecorderImpl {
             frames += n / 2;
         }
     }
+    void WriteAll(const float* data, size_t frames) {
+        std::vector<int16_t> pcm(frames * 2);
+        for (size_t i = 0; i < frames * 2; ++i) pcm[i] = int16_t(std::lrint(std::clamp(data[i], -1.0f, 1.0f) * 32767.0f));
+        ma_uint64 written = 0;
+        ma_encoder_write_pcm_frames(&enc, pcm.data(), frames, &written);
+        this->frames += frames;
+    }
     void Stop(FloatRing& ring) {
         if (!active) return;
         Drain(ring);
@@ -72,7 +80,7 @@ App::~App() = default;
 
 Sample* App::Beat() const {
     if (beatSource >= 0 && beatSource < (int)library.size()) return library[beatSource].get();
-    return builtinBeat.get();
+    return nullptr;
 }
 
 void App::PushToast(const std::string& text, bool error) {
@@ -138,7 +146,16 @@ void App::Init(bool loadUserState) {
         if (library[i]->name == deckName) deckIndex = int(i);
     SelectDeck(deckIndex);
 
-    builtinBeat = SynthBeat(sr, beatBpm);
+    studio = std::make_unique<beat::BeatStudio>(sr);
+    {
+        std::string err;
+        std::string autosave = BeatsDir() + "/current.spbeat";
+        if (!(loadUserState && SDL_GetPathInfo(autosave.c_str(), nullptr) && studio->Load(autosave, err)))
+            studio->proj = beat::DefaultProject();
+        studio->ClearChanged();
+        beatPath = settings.GetS("beat_path", "");
+    }
+    engine.sequencer = &studio->seq;
     ApplyBeat();
     input.turntable = &turntable;
 }
@@ -187,7 +204,7 @@ void App::LoadSettingsIntoState() {
     themeDirty = true;
     rpm = settings.GetF("rpm", 33.333f);
     pitch = settings.GetF("pitch", 1.0f);
-    beatBpm = std::clamp(settings.GetF("beat_bpm", 90.0f), 60.0f, 140.0f);
+    view = std::clamp(settings.GetI("view", 0), 0, 1);
     audioDevice = settings.GetI("audio_device", -1);
     bufferFrames = settings.GetI("buffer_frames", 256);
     engine.deckVol = settings.GetF("deck_vol", 0.9f);
@@ -243,7 +260,8 @@ void App::SaveSettings() {
     settings.SetB("limiter", engine.limiter);
     settings.SetF("rpm", rpm);
     settings.SetF("pitch", pitch);
-    settings.SetF("beat_bpm", beatBpm);
+    settings.SetI("view", view);
+    settings.SetS("beat_path", beatPath);
     settings.SetI("audio_device", audioDevice);
     settings.SetI("buffer_frames", bufferFrames);
     settings.SetF("deck_vol", engine.deckVol);
@@ -275,8 +293,6 @@ void App::ResetSettings() {
         ui.cfg = input.cfg;
     }
     for (auto& s : library) s->cue = 0.0;
-    if (builtinBeat) graveyard.push_back(std::move(builtinBeat));
-    builtinBeat = SynthBeat(engine.sampleRate, beatBpm);
     ApplyBeat();
     RestartAudio();
     PushToast("All settings reset to defaults");
@@ -285,6 +301,11 @@ void App::ResetSettings() {
 void App::Shutdown() {
     StopInputThread();
     turntable.Close();
+    if (studio) {
+        std::string text = beat::Serialize(studio->proj);
+        std::string path = BeatsDir() + "/current.spbeat";
+        SDL_SaveFile(path.c_str(), text.data(), text.size());
+    }
     if (IsRecording()) ToggleRecord();
     engine.Stop();
     input.Shutdown();
@@ -366,15 +387,132 @@ void App::UseAsBeat(int idx) {
 }
 
 void App::SetBeatBpm(float bpm) {
-    bpm = std::clamp(std::round(bpm), 60.0f, 140.0f);
-    if (builtinBeat && std::fabs(bpm - beatBpm) < 0.5f) return;
-    beatBpm = bpm;
-    if (builtinBeat) graveyard.push_back(std::move(builtinBeat));
-    builtinBeat = SynthBeat(engine.sampleRate, beatBpm);
-    ApplyBeat();
+    studio->proj.bpm = std::clamp(std::round(bpm * 2) / 2, 50.0f, 200.0f);
+    studio->MarkDirty();
 }
 
-void App::ApplyBeat() { engine.beatSample.store(Beat(), std::memory_order_release); }
+void App::ApplyBeat() {
+    engine.beatSample.store(Beat(), std::memory_order_release);
+    engine.useSequencer = beatSource < 0;
+}
+
+void App::SelectPattern(int p) {
+    studio->proj.current = ((p % beat::kPatterns) + beat::kPatterns) % beat::kPatterns;
+    studio->MarkDirty();
+}
+
+std::string App::BeatsDir() const {
+    std::string dir;
+    if (char* pref = SDL_GetPrefPath("ScratchPad", "ScratchPad")) {
+        dir = std::string(pref) + "beats";
+        SDL_free(pref);
+        SDL_CreateDirectory(dir.c_str());
+    }
+    return dir;
+}
+
+void App::NewBeat(beat::Style style) {
+    studio->Checkpoint();
+    std::random_device rd;
+    std::mt19937 rng(rd());
+    beat::Project p;
+    beat::Generate(p, 0, style, beat::GenPart::All, rng, true);
+    beat::MakeVariation(p, 0, 1, rng);
+    beat::MakeFill(p, 0, 2, rng);
+    p.chainLen = 4;
+    p.chain[0] = 0; p.chain[1] = 1; p.chain[2] = 0; p.chain[3] = 2;
+    p.chainOn = studio->proj.chainOn;
+    studio->proj = p;
+    studio->MarkDirty();
+    beatPath.clear();
+    char buf[128];
+    SDL_snprintf(buf, sizeof buf, "New %s beat in %s %s", beat::StyleName(style), beat::KeyName(p.key), beat::ScaleName(p.scale));
+    PushToast(buf);
+}
+
+void SDLCALL OnBeatDialog(void* userdata, const char* const* files, int) {
+    if (!files || !files[0]) return;
+    App* app = static_cast<App*>(userdata);
+    std::lock_guard<std::mutex> lock(app->pendingMutex_);
+    app->pendingBeat_.push_back({0, files[0]});
+}
+
+void SDLCALL OnBeatSaveDialog(void* userdata, const char* const* files, int) {
+    if (!files || !files[0]) return;
+    App* app = static_cast<App*>(userdata);
+    std::string path = files[0];
+    if (path.size() < 7 || path.compare(path.size() - 7, 7, ".spbeat") != 0) path += ".spbeat";
+    std::lock_guard<std::mutex> lock(app->pendingMutex_);
+    app->pendingBeat_.push_back({1, path});
+}
+
+void App::OpenBeatDialog() {
+    static const SDL_DialogFileFilter filters[] = {{"ScratchPad beats", "spbeat"}};
+    static std::string dir;
+    dir = BeatsDir();
+    SDL_ShowOpenFileDialog(OnBeatDialog, this, window, filters, 1, dir.c_str(), false);
+}
+
+void App::SaveBeatDialog() {
+    static const SDL_DialogFileFilter filters[] = {{"ScratchPad beats", "spbeat"}};
+    static std::string def;
+    def = beatPath.empty() ? BeatsDir() + "/my-beat.spbeat" : beatPath;
+    SDL_ShowSaveFileDialog(OnBeatSaveDialog, this, window, filters, 1, def.c_str());
+}
+
+static std::string FileName(const std::string& path) {
+    size_t sl = path.find_last_of("/\\");
+    return path.substr(sl == std::string::npos ? 0 : sl + 1);
+}
+
+void App::LoadBeat(const std::string& path) {
+    std::string err;
+    if (!studio->Load(path, err)) {
+        PushToast("Could not open beat: " + err, true);
+        return;
+    }
+    beatPath = path;
+    PushToast("Opened " + FileName(path));
+}
+
+void App::SaveBeat(const std::string& path) {
+    std::string err;
+    if (!studio->Save(path, err)) {
+        PushToast("Could not save beat: " + err, true);
+        return;
+    }
+    beatPath = path;
+    PushToast("Saved " + FileName(path));
+}
+
+void App::ExportBeat() {
+    std::string err;
+    auto s = studio->RenderLoop(err);
+    if (!s) {
+        PushToast("Export failed: " + err, true);
+        return;
+    }
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    SDL_DateTime dt{};
+    SDL_TimeToDateTime(now, &dt, true);
+    char name[96];
+    SDL_snprintf(name, sizeof name, "/beat-%04d%02d%02d-%02d%02d%02d.wav", dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+    std::string path = RecordingsDir() + name;
+    RecorderImpl w;
+    bool ok = w.Start(path, engine.sampleRate);
+    if (ok) {
+        FloatRing empty(1024);
+        w.WriteAll(s->data.data(), s->frames);
+        w.Stop(empty);
+        s->path = path;
+    }
+    double secs = s->Seconds();
+    library.push_back(std::move(s));
+    char msg[160];
+    SDL_snprintf(msg, sizeof msg, ok ? "Exported a %.1fs loop to WAV - added to your samples" : "Couldn't write the WAV, but the %.1fs loop was added to your samples", secs);
+    PushToast(msg, !ok);
+}
 
 // ---------------------------------------------------------------------------
 // Transport
@@ -476,6 +614,8 @@ void App::DoBind(int bind) {
         case Bind::NextMode: DoAction(Action::NextMode); break;
         case Bind::Beat: DoAction(Action::BeatToggle); break;
         case Bind::Record: DoAction(Action::RecordToggle); break;
+        case Bind::PrevPattern: SelectPattern(studio->proj.current - 1); break;
+        case Bind::NextPattern: SelectPattern(studio->proj.current + 1); break;
         default: break; // Cut and Hand are hold functions, handled by the input thread
     }
 }
@@ -575,8 +715,37 @@ void App::PollMain() {
         std::lock_guard<std::mutex> lock(pendingMutex_);
         files.swap(pending_);
     }
-    for (auto& f : files) LoadFile(f, false);
+    std::vector<std::pair<int, std::string>> beats;
+    {
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        beats.swap(pendingBeat_);
+    }
+    for (auto& f : files) {
+        if (f.size() > 7 && f.compare(f.size() - 7, 7, ".spbeat") == 0) LoadBeat(f);
+        else LoadFile(f, false);
+    }
+    for (auto& b : beats) {
+        if (b.first == 0) LoadBeat(b.second);
+        else SaveBeat(b.second);
+    }
     rec_->Drain(engine.recordRing);
+
+    // Beat Lab: publish edits to the audio thread, autosave now and then
+    studio->Publish([this](const std::string& key) -> const Sample* {
+        for (auto& s : library)
+            if (SampleKey(*s) == key) return s.get();
+        return nullptr;
+    });
+    double t = Now();
+    if (t > nextAutosave_) {
+        nextAutosave_ = t + 20.0;
+        if (studio->Version() != autosavedVersion_) {
+            autosavedVersion_ = studio->Version();
+            std::string text = beat::Serialize(studio->proj);
+            std::string path = BeatsDir() + "/current.spbeat";
+            SDL_SaveFile(path.c_str(), text.data(), text.size());
+        }
+    }
 
     // Hardware turntable: hot-plug and button presses
     switch (turntable.Poll(Now(), ui.cfg.tt.port)) {

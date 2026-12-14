@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ScratchPad VERSION 1.1.0 LANGUAGES C CXX)
+project(ScratchPad VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,12 @@ add_executable(scratchpad
   src/ui.cpp
   src/selftest.cpp
   src/midi_turntable.cpp
+  src/ui_beat.cpp
+  src/beat/beat.cpp
+  src/beat/drums.cpp
+  src/beat/generator.cpp
+  src/beat/sequencer.cpp
+  src/beat/studio.cpp
   src/miniaudio_impl.c
   ${rtmidi_SOURCE_DIR}/RtMidi.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp

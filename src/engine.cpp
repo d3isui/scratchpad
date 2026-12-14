@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "beat/sequencer.h"
 #include "miniaudio.h"
 
 static constexpr double kPi = 3.14159265358979323846;
@@ -33,7 +34,7 @@ static void DataCallback(ma_device* d, void* out, const void*, ma_uint32 frames)
     static_cast<AudioEngine*>(d->pUserData)->Render(static_cast<float*>(out), frames);
 }
 
-AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
+AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) { seqBuf_.resize(8192 * 2); }
 
 AudioEngine::~AudioEngine() {
     Stop();
@@ -184,7 +185,12 @@ void AudioEngine::Render(float* out, uint32_t frames) {
     double wrapShift = 0; // keeps the hand target continuous when the record wraps around
     const double dcR = 1.0 - 2 * kPi * 18.0 / sr;
     const float dv = deckVol.load(), bv = beatVol.load(), mv = masterVol.load();
-    const bool beatOn = beatPlaying.load() && beat && beat->frames > 1;
+    beat::Sequencer* seq = useSequencer.load() ? sequencer.load() : nullptr;
+    if (seq) {
+        if (seqBuf_.size() < size_t(frames) * 2) seqBuf_.resize(size_t(frames) * 2); // rare: huge device buffers
+        seq->Render(seqBuf_.data(), frames, beatPlaying.load());
+    }
+    const bool beatOn = !seq && beatPlaying.load() && beat && beat->frames > 1;
 
     float peakL = 0, peakR = 0;
     for (uint32_t i = 0; i < frames; ++i) {
@@ -231,7 +237,10 @@ void AudioEngine::Render(float* out, uint32_t frames) {
         }
 
         float bl = 0, brr = 0;
-        if (beatOn) {
+        if (seq) {
+            bl = seqBuf_[size_t(i) * 2];
+            brr = seqBuf_[size_t(i) * 2 + 1];
+        } else if (beatOn) {
             size_t i0 = size_t(beatPos_);
             size_t i1 = (i0 + 1) % beat->frames;
             float f = float(beatPos_ - double(i0));

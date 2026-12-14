@@ -7,6 +7,8 @@
 
 #include "sample.h"
 
+namespace beat { class Sequencer; }
+
 // Lock-free single-producer/single-consumer float ring (audio thread -> recorder).
 class FloatRing {
 public:
@@ -76,6 +78,8 @@ public:
     std::atomic<float> beatVol{0.6f};
     std::atomic<float> masterVol{0.85f};
     std::atomic<bool> beatPlaying{false};
+    std::atomic<beat::Sequencer*> sequencer{nullptr}; // Beat Lab
+    std::atomic<bool> useSequencer{false};             // beat comes from Beat Lab instead of a sample loop
     std::atomic<uint32_t> seekSeq{0};     // bump to request a deck seek
     std::atomic<double> seekPos{0.0};     // frames
     std::atomic<uint32_t> beatRestartSeq{0};
@@ -115,5 +119,5 @@ private:
     double dcX_[2] = {0, 0}, dcY_[2] = {0, 0};
     double lp1_[2] = {0, 0}, lp2_[2] = {0, 0};
     double beatPos_ = 0.0;
-    std::vector<float> scratch_;
+    std::vector<float> seqBuf_;
 };

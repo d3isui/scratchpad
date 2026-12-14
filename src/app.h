@@ -10,6 +10,7 @@
 #include "engine.h"
 #include "input.h"
 #include "midi_turntable.h"
+#include "beat/studio.h"
 #include "sample.h"
 #include "settings.h"
 
@@ -47,9 +48,9 @@ public:
     std::vector<std::unique_ptr<Sample>> library;
     std::vector<std::unique_ptr<Sample>> graveyard;
     int deckIndex = -1;
-    int beatSource = -1; // -1 = built-in beat, otherwise a library index
-    float beatBpm = 90.0f;
-    std::unique_ptr<Sample> builtinBeat;
+    int beatSource = -1; // -1 = Beat Lab, otherwise a library sample used as a loop
+    std::unique_ptr<beat::BeatStudio> studio;
+    int view = 0;        // 0 = turntable, 1 = Beat Lab
 
     bool motorOn = false;
     bool beatOn = false;
@@ -94,8 +95,18 @@ public:
     void OpenFileDialog();
     void SelectDeck(int idx);
     void RemoveSample(int idx);
-    void UseAsBeat(int idx); // -1 = built-in
+    void UseAsBeat(int idx); // -1 = Beat Lab
     void SetBeatBpm(float bpm);
+    void SelectPattern(int p); // queued at the end of the playing pattern
+    // Beat Lab files (dialogs are asynchronous; results are picked up in PollMain)
+    void OpenBeatDialog();
+    void SaveBeatDialog();
+    void LoadBeat(const std::string& path);
+    void SaveBeat(const std::string& path);
+    void ExportBeat();      // seamless loop -> WAV in the recordings folder + library sample
+    void NewBeat(beat::Style style);
+    std::string beatPath;   // file the current beat was loaded from / saved to
+    std::string BeatsDir() const;
     void DoAction(Action a);
     void DoBind(int bind);   // a "press" function from a remappable button (hold functions are ignored)
     void ToggleMotor();
@@ -126,4 +137,9 @@ private:
     std::unique_ptr<RecorderImpl> rec_;
     std::mutex pendingMutex_;
     std::vector<std::string> pending_;
+    std::vector<std::pair<int, std::string>> pendingBeat_; // 0 = load, 1 = save
+    double nextAutosave_ = 0;
+    uint64_t autosavedVersion_ = 0;
+    friend void SDLCALL OnBeatDialog(void*, const char* const*, int);
+    friend void SDLCALL OnBeatSaveDialog(void*, const char* const*, int);
 };

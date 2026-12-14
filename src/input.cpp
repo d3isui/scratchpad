@@ -45,6 +45,8 @@ const char* BindName(Bind b) {
         case Bind::NextMode: return "Next scratch mode";
         case Bind::Beat: return "Beat on / off";
         case Bind::Record: return "Record";
+        case Bind::PrevPattern: return "Previous beat pattern";
+        case Bind::NextPattern: return "Next beat pattern";
         default: return "?";
     }
 }
@@ -97,7 +99,7 @@ void TurntableConfig::ResetButtons() {
         Bind::Motor,      Bind::JumpCue,    Bind::SetCue, Bind::Record,  // K1 K2 K3 K4
         Bind::Hand,       Bind::Cut,        Bind::NextSample, Bind::PrevSample, // P1 P2 P3 P4
         Bind::Beat,       Bind::Count,      Bind::NextMode, Bind::NextSample, // Start Home Select Down
-        Bind::PrevSample, Bind::Beat,       Bind::Count,  Bind::Count,   // Up A2 L3 R3
+        Bind::PrevSample, Bind::Beat,       Bind::PrevPattern, Bind::NextPattern, // Up A2 L3 R3
     };
     for (int i = 0; i < 16; ++i) buttons[i] = defaults[i] == Bind::Count ? -1 : int(defaults[i]);
 }

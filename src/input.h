@@ -15,7 +15,11 @@ enum class Action {
 };
 
 // Remappable controller functions. Cut and Hand are "hold" functions, the rest fire on press.
-enum class Bind { Cut = 0, Hand, Motor, SetCue, JumpCue, PrevSample, NextSample, PrevMode, NextMode, Beat, Record, Count };
+enum class Bind {
+    Cut = 0, Hand, Motor, SetCue, JumpCue, PrevSample, NextSample, PrevMode, NextMode, Beat, Record,
+    PrevPattern, NextPattern, // Beat Lab
+    Count
+};
 constexpr int kBindCount = int(Bind::Count);
 constexpr int kBindSlots = 2;
 
