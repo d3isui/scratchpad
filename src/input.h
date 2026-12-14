@@ -4,6 +4,7 @@
 #include <vector>
 
 class AudioEngine;
+class MidiTurntable;
 
 enum class ScratchMode { Circle = 0, Position = 1, Speed = 2, Count = 3 };
 enum class LtRole { Scratch = 0, Fader = 1, Off = 2 };
@@ -20,6 +21,19 @@ constexpr int kBindSlots = 2;
 
 const char* BindName(Bind b);
 const char* ButtonName(int sdlButton); // Xbox-style label, "-" for none
+
+// Settings for the hardware turntable (ScratchPad Turntable over USB MIDI)
+struct TurntableConfig {
+    std::string port = "auto";  // "auto", "off" or a MIDI port name
+    int countsPerRev = 4000;    // 4 x encoder pulses per revolution
+    bool reverse = false;
+    bool autoTouch = true;      // platter movement grabs the record
+    float releaseMs = 80.0f;    // auto-touch: let go after this long without movement
+    bool faderReverse = false;
+    int buttons[16];            // Bind index per turntable button, -1 = none
+    TurntableConfig() { ResetButtons(); }
+    void ResetButtons();
+};
 
 struct InputConfig {
     ScratchMode mode = ScratchMode::Circle;
@@ -41,6 +55,7 @@ struct InputConfig {
     float cutIn = 0.12f;           // trigger travel before the fader switches
     bool rumble = true;
     int binds[kBindCount][kBindSlots];
+    TurntableConfig tt;
 
     InputConfig() { ResetBindings(); }
     void ResetBindings();
@@ -68,6 +83,14 @@ public:
 
     bool simulate = false;  // drive with a synthetic performance (screenshots/demo)
 
+    // Hardware turntable (owned by App; the pointer is copied into UI snapshots but only used here)
+    MidiTurntable* turntable = nullptr;
+    bool ttConnected = false;
+    bool ttTouched = false;
+    float ttFader = -1;     // 0..1 as received, -1 = none yet
+    float ttRpm = 0;
+    uint32_t ttHeld = 0;
+
     // Recent stick positions (one per poll, ~1 kHz) for the UI trail
     static constexpr int kHist = 512;
     float histX[kHist] = {}, histY[kHist] = {};
@@ -92,6 +115,13 @@ private:
     float prevV_ = 0;
     bool ltActive_ = false;
     float prevLt_ = 0;
+    bool prevTouched_ = false;
+    double pendingBase_ = 0;
+    bool hasPendingBase_ = false;
+    int64_t ttLastCounts_ = 0;
+    bool ttSynced_ = false;
+    int64_t ttRpmCounts_ = 0;
+    double ttRpmTime_ = 0;
 };
 
 const char* ModeName(ScratchMode m);

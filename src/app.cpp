@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "clock.h"
 #include "miniaudio.h"
 
 static constexpr size_t kTraceSize = 16384;
@@ -139,6 +140,7 @@ void App::Init(bool loadUserState) {
 
     builtinBeat = SynthBeat(sr, beatBpm);
     ApplyBeat();
+    input.turntable = &turntable;
 }
 
 void App::LoadSettingsIntoState() {
@@ -164,6 +166,14 @@ void App::LoadSettingsIntoState() {
     for (int b = 0; b < kBindCount; ++b)
         for (int k = 0; k < kBindSlots; ++k)
             c.binds[b][k] = settings.GetI("bind_" + std::to_string(b) + "_" + std::to_string(k), c.binds[b][k]);
+    c.tt.port = settings.GetS("tt_port", "auto");
+    c.tt.countsPerRev = std::clamp(settings.GetI("tt_counts_per_rev", 4000), 40, 40000);
+    c.tt.reverse = settings.GetB("tt_reverse", false);
+    c.tt.autoTouch = settings.GetB("tt_auto_touch", true);
+    c.tt.releaseMs = std::clamp(settings.GetF("tt_release_ms", 80.0f), 10.0f, 500.0f);
+    c.tt.faderReverse = settings.GetB("tt_fader_reverse", false);
+    for (int i = 0; i < 16; ++i)
+        c.tt.buttons[i] = std::clamp(settings.GetI("tt_button_" + std::to_string(i), c.tt.buttons[i]), -1, kBindCount - 1);
     pitchRange = std::clamp(settings.GetI("pitch_range", 1), 0, 2);
     uiScale = std::clamp(settings.GetF("ui_scale", 1.0f), 0.75f, 1.6f);
     accent = std::clamp(settings.GetI("accent", 0), 0, 5);
@@ -214,6 +224,13 @@ void App::SaveSettings() {
     for (int b = 0; b < kBindCount; ++b)
         for (int k = 0; k < kBindSlots; ++k)
             settings.SetI("bind_" + std::to_string(b) + "_" + std::to_string(k), c.binds[b][k]);
+    settings.SetS("tt_port", c.tt.port);
+    settings.SetI("tt_counts_per_rev", c.tt.countsPerRev);
+    settings.SetB("tt_reverse", c.tt.reverse);
+    settings.SetB("tt_auto_touch", c.tt.autoTouch);
+    settings.SetF("tt_release_ms", c.tt.releaseMs);
+    settings.SetB("tt_fader_reverse", c.tt.faderReverse);
+    for (int i = 0; i < 16; ++i) settings.SetI("tt_button_" + std::to_string(i), c.tt.buttons[i]);
     settings.SetI("pitch_range", pitchRange);
     settings.SetF("ui_scale", uiScale);
     settings.SetI("accent", accent);
@@ -267,6 +284,7 @@ void App::ResetSettings() {
 
 void App::Shutdown() {
     StopInputThread();
+    turntable.Close();
     if (IsRecording()) ToggleRecord();
     engine.Stop();
     input.Shutdown();
@@ -447,6 +465,21 @@ void App::RestartAudio() {
     if (!engine.Start(audioDevice, uint32_t(bufferFrames))) PushToast("Audio device failed to start", true);
 }
 
+void App::DoBind(int bind) {
+    switch (Bind(bind)) {
+        case Bind::Motor: DoAction(Action::MotorToggle); break;
+        case Bind::SetCue: DoAction(Action::SetCue); break;
+        case Bind::JumpCue: DoAction(Action::JumpCue); break;
+        case Bind::PrevSample: DoAction(Action::PrevSample); break;
+        case Bind::NextSample: DoAction(Action::NextSample); break;
+        case Bind::PrevMode: DoAction(Action::PrevMode); break;
+        case Bind::NextMode: DoAction(Action::NextMode); break;
+        case Bind::Beat: DoAction(Action::BeatToggle); break;
+        case Bind::Record: DoAction(Action::RecordToggle); break;
+        default: break; // Cut and Hand are hold functions, handled by the input thread
+    }
+}
+
 void App::DoAction(Action a) {
     switch (a) {
         case Action::MotorToggle: ToggleMotor(); break;
@@ -470,10 +503,7 @@ void App::DoAction(Action a) {
 // ---------------------------------------------------------------------------
 // Threads & polling
 // ---------------------------------------------------------------------------
-double App::Now() {
-    static const Uint64 t0 = SDL_GetPerformanceCounter();
-    return double(SDL_GetPerformanceCounter() - t0) / double(SDL_GetPerformanceFrequency());
-}
+double App::Now() { return AppNow(); }
 
 void App::StartInputThread() {
     if (inputRun_) return;
@@ -547,4 +577,13 @@ void App::PollMain() {
     }
     for (auto& f : files) LoadFile(f, false);
     rec_->Drain(engine.recordRing);
+
+    // Hardware turntable: hot-plug and button presses
+    switch (turntable.Poll(Now(), ui.cfg.tt.port)) {
+        case MidiTurntable::Event::Connected: PushToast("Turntable connected: " + turntable.PortName()); break;
+        case MidiTurntable::Event::Disconnected: PushToast("Turntable disconnected", true); break;
+        default: break;
+    }
+    for (int idx : turntable.TakePresses())
+        if (idx >= 0 && idx < 16) DoBind(ui.cfg.tt.buttons[idx]);
 }

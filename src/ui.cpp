@@ -7,6 +7,7 @@
 #include <string>
 
 #include "app.h"
+#include "midi_turntable.h"
 #include "font_cousine.h"
 #include "font_roboto.h"
 #include "imgui.h"
@@ -341,13 +342,18 @@ static void DrawTopBar(App& app, ImVec2 p0, ImVec2 p1, double now) {
     dl->AddText(g.mono, S(11.5f), ImVec2(p0.x + S(58) + tw, cy - S(5)), col::faint, "v" SCRATCHPAD_VERSION);
 
     // Controller status pill (centered)
-    std::string ctl = app.ui.simulate ? "Demo input" : app.ui.connected ? app.ui.padName : "No controller - mouse & keys active";
+    std::string ctl;
+    if (app.ui.simulate) ctl = "Demo input";
+    else if (app.ui.connected && app.ui.ttConnected) ctl = app.ui.padName + " + turntable";
+    else if (app.ui.ttConnected) ctl = "ScratchPad Turntable";
+    else if (app.ui.connected) ctl = app.ui.padName;
+    else ctl = "No controller - mouse & keys active";
     float fs = S(13.5f);
     float pw = TextWidth(g.ui, fs, ctl.c_str()) + S(38);
     ImVec2 pp(p0.x + (p1.x - p0.x - pw) * 0.5f, cy - S(14));
     dl->AddRectFilled(pp, pp + ImVec2(pw, S(28)), col::panel, S(14));
     dl->AddRect(pp, pp + ImVec2(pw, S(28)), col::border, S(14));
-    bool live = app.ui.connected || app.ui.simulate;
+    bool live = app.ui.connected || app.ui.simulate || app.ui.ttConnected;
     ImU32 dot = live ? col::green : col::faint;
     if (live) dl->AddCircleFilled(pp + ImVec2(S(16), S(14)), S(7), WithAlpha(dot, 0.18f), 20);
     dl->AddCircleFilled(pp + ImVec2(S(16), S(14)), S(3.5f), dot, 16);
@@ -1121,6 +1127,110 @@ static void TabController(App& app) {
     if (Segmented("rumble", rum, 2, &ri)) cfg.rumble = ri == 0;
 }
 
+static void TabTurntable(App& app) {
+    TurntableConfig& tc = app.ui.cfg.tt;
+    float w = ImGui::GetContentRegionAvail().x;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    SectionHeader("HARDWARE TURNTABLE");
+    {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        bool on = app.turntable.Connected();
+        ImU32 dot = on ? col::green : col::faint;
+        dl->AddCircleFilled(p + ImVec2(S(6), S(10)), S(4.5f), dot, 16);
+        std::string status = on ? "Connected: " + app.turntable.PortName()
+                           : !app.turntable.Available() ? "MIDI isn't available on this system"
+                           : tc.port == "off" ? "Turned off"
+                                              : "Not connected. Plug in a ScratchPad Turntable.";
+        dl->PushClipRect(p, p + ImVec2(w, S(22)), true);
+        dl->AddText(g.ui, S(14), p + ImVec2(S(18), S(2)), on ? col::text : col::dim, status.c_str());
+        dl->PopClipRect();
+        ImGui::Dummy(ImVec2(w, S(24)));
+    }
+    static std::vector<std::string> ports;
+    static double lastList = -10;
+    double t = ImGui::GetTime();
+    if (t - lastList > 2.0) { ports = app.turntable.ListPorts(); lastList = t; }
+    std::string cur = tc.port == "auto" ? "Automatic (finds ScratchPad)" : tc.port == "off" ? "Off" : tc.port;
+    ImGui::SetNextItemWidth(w);
+    if (ImGui::BeginCombo("##ttport", cur.c_str())) {
+        if (ImGui::Selectable("Automatic (finds ScratchPad)", tc.port == "auto")) tc.port = "auto";
+        if (ImGui::Selectable("Off", tc.port == "off")) tc.port = "off";
+        for (size_t i = 0; i < ports.size(); ++i) {
+            ImGui::PushID(int(i));
+            if (ImGui::Selectable(ports[i].c_str(), tc.port == ports[i])) tc.port = ports[i];
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    Gap(4);
+    // Live readout
+    {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "Platter %+6.1f RPM", app.ui.ttRpm);
+        dl->AddText(g.mono, S(13), p, app.ui.ttTouched ? col::accent : col::dim, buf);
+        float fx = p.x + S(190), fw = w - S(190);
+        dl->AddText(g.mono, S(13), ImVec2(fx, p.y), col::dim, "Fader");
+        ImVec2 b0(fx + S(52), p.y + S(5)), b1(fx + fw, p.y + S(11));
+        dl->AddRectFilled(b0, b1, col::panel3, S(3));
+        if (app.ui.ttFader >= 0)
+            dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * app.ui.ttFader, b1.y), col::teal, S(3));
+        std::string held;
+        for (int i = 0; i < kTurntableButtons; ++i)
+            if (app.ui.ttHeld & (1u << i)) { held += TurntableButtonLabel(i); held += "  "; }
+        dl->AddText(g.mono, S(12), p + ImVec2(0, S(20)), col::faint, held.empty() ? "Buttons: none held" : held.c_str());
+        ImGui::Dummy(ImVec2(w, S(40)));
+    }
+
+    SectionHeader("PLATTER");
+    float cpr = float(tc.countsPerRev);
+    if (LabeledSlider("Steps per turn", &cpr, 400, 10000, "%.0f", 4000,
+                      "4 x your encoder's pulses per revolution (1000 P/R = 4000). Must match for 1:1 scratching"))
+        tc.countsPerRev = int(cpr + 0.5f);
+    static const char* dirs[] = {"Normal direction", "Reversed"};
+    int di = tc.reverse ? 1 : 0;
+    if (Segmented("ttdir", dirs, 2, &di)) tc.reverse = di == 1;
+    Gap(2);
+    static const char* touch[] = {"Moving the platter grabs", "Only the hand button grabs"};
+    int ti = tc.autoTouch ? 0 : 1;
+    if (Segmented("tttouch", touch, 2, &ti)) tc.autoTouch = ti == 0;
+    Gap(4);
+    if (tc.autoTouch)
+        LabeledSlider("Let go after", &tc.releaseMs, 10, 300, "%.0f ms", 80,
+                      "How long the platter must be still before the record plays on by itself");
+    Gap(6);
+    SectionHeader("FADER");
+    static const char* fd[] = {"Normal", "Reversed"};
+    int fi = tc.faderReverse ? 1 : 0;
+    if (Segmented("ttfader", fd, 2, &fi)) tc.faderReverse = fi == 1;
+    Gap(2);
+    Note("The turntable's fader works like RT: curve, cut-in and rest state are on the Fader tab.");
+
+    Gap(8);
+    SectionHeader("TURNTABLE BUTTONS");
+    float comboW = S(230);
+    for (int i = 0; i < kTurntableButtons; ++i) {
+        ImGui::PushID(1000 + i);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        bool down = app.ui.ttHeld & (1u << i);
+        dl->AddText(g.ui, S(14), p + ImVec2(0, S(5)), down ? col::accent : col::text, TurntableButtonLabel(i));
+        ImGui::SetCursorScreenPos(p + ImVec2(w - comboW, 0));
+        ImGui::SetNextItemWidth(comboW);
+        int b = tc.buttons[i];
+        if (ImGui::BeginCombo("##fn", b < 0 ? "-" : BindName(Bind(b)))) {
+            if (ImGui::Selectable("-", b < 0)) tc.buttons[i] = -1;
+            for (int k = 0; k < kBindCount; ++k)
+                if (ImGui::Selectable(BindName(Bind(k)), b == k)) tc.buttons[i] = k;
+            ImGui::EndCombo();
+        }
+        ImGui::SetCursorScreenPos(p + ImVec2(0, S(34)));
+        ImGui::Dummy(ImVec2(w, 0));
+        ImGui::PopID();
+    }
+    Gap(4);
+    if (PillButton("##ttreset", "Reset turntable buttons", ImVec2(S(210), S(30)), false, col::accent)) tc.ResetButtons();
+}
+
 static void TabButtons(App& app) {
     InputConfig& cfg = app.ui.cfg;
     SectionHeader("BUTTON MAPPING");
@@ -1302,7 +1412,7 @@ static void DrawSettings(App& app, double now) {
         g.openSettings = false;
     }
     ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImVec2 size(std::min(S(700), ds.x - S(40)), std::min(S(640), ds.y - S(40)));
+    ImVec2 size(std::min(S(760), ds.x - S(40)), std::min(S(640), ds.y - S(40)));
     ImGui::SetNextWindowSize(size);
     ImGui::SetNextWindowPos(ds * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(22), S(20)));
@@ -1319,9 +1429,9 @@ static void DrawSettings(App& app, double now) {
     ImGui::SetCursorScreenPos(hp + ImVec2(w - S(96), -S(2)));
     bool close = PillButton("##done", "Done", ImVec2(S(96), S(30)), true, col::accent);
     ImGui::SetCursorScreenPos(hp + ImVec2(0, S(40)));
-    static const char* tabs[] = {"Audio", "Controller", "Buttons", "Feel", "Fader", "Display", "About"};
+    static const char* tabs[] = {"Audio", "Controller", "Turntable", "Buttons", "Feel", "Fader", "Display", "About"};
     int prevTab = g.settingsTab;
-    Segmented("tabs", tabs, 7, &g.settingsTab);
+    Segmented("tabs", tabs, 8, &g.settingsTab);
     if (prevTab != g.settingsTab) g.rebindBind = g.rebindSlot = -1;
     Gap(10);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
@@ -1329,10 +1439,11 @@ static void DrawSettings(App& app, double now) {
     switch (g.settingsTab) {
         case 0: TabAudio(app); break;
         case 1: TabController(app); break;
-        case 2: TabButtons(app); break;
-        case 3: TabFeel(app); break;
-        case 4: TabFader(app); break;
-        case 5: TabDisplay(app); break;
+        case 2: TabTurntable(app); break;
+        case 3: TabButtons(app); break;
+        case 4: TabFeel(app); break;
+        case 5: TabFader(app); break;
+        case 6: TabDisplay(app); break;
         default: TabAbout(app, now); break;
     }
     ImGui::EndChild();
@@ -1410,7 +1521,7 @@ static void DrawWelcome(App& app) {
 void UiOpenSettings(App& app, int tab) {
     g.devices = app.engine.ListDevices();
     g.openSettings = true;
-    g.settingsTab = std::clamp(tab, 0, 6);
+    g.settingsTab = std::clamp(tab, 0, 7);
 }
 
 void UiTakeMouse(bool& active, double& delta) {

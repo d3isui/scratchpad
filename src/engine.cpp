@@ -160,7 +160,9 @@ void AudioEngine::Render(float* out, uint32_t frames) {
     if (t && !touched_) {
         touched_ = true;
         posAtTouch_ = pos_;
-        handBase_ = h;
+        // Anchor to where the hand was when the touch began, so motion between that moment and this
+        // audio block isn't lost
+        handBase_ = touchBase.load(std::memory_order_acquire);
         lastTarget_ = pos_;
     } else if (!t && touched_) {
         touched_ = false; // record keeps the hand's momentum; the motor takes over from here

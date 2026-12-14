@@ -64,6 +64,7 @@ public:
     std::atomic<Sample*> beatSample{nullptr};
     std::atomic<bool> touch{false};      // hand on the record
     std::atomic<double> hand{0.0};       // accumulated hand rotation, in platter revolutions
+    std::atomic<double> touchBase{0.0};  // value of `hand` at the moment the touch began
     std::atomic<float> faderGain{1.0f};  // 0..1 scratch channel gate from the crossfader
     std::atomic<bool> motorOn{false};
     std::atomic<float> pitch{1.0f};      // motor speed multiplier

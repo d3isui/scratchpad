@@ -9,6 +9,7 @@
 
 #include "engine.h"
 #include "input.h"
+#include "midi_turntable.h"
 #include "miniaudio.h"
 #include "sample.h"
 
@@ -113,7 +114,64 @@ int RunSelfTest(const char* wavOut) {
     in.Update(t, 0.001, eng);
     r.Check(eng.faderGain.load() > 0.99f, "fader reopens");
 
-    // 5) Beat + audio sanity
+    // 5) Hardware turntable over MIDI: one platter turn = one record turn
+    {
+        MidiTurntable tt;
+        in.turntable = &tt;
+        in.simulate = false;
+        in.holdTouch = false;
+        in.cfg.tt = TurntableConfig();
+        eng.deckSample = tone.get();
+        eng.motorOn = false;
+        eng.Render(buf.data(), block);
+        eng.seekPos = 0.2 * sr;
+        eng.seekSeq.fetch_add(1);
+        in.Update(t, 0.001, eng);
+        eng.Render(buf.data(), block);
+        const double fpr2 = sr * 60.0 / eng.rpm.load();
+        double start = eng.outPos.load();
+        bool touchedWhileMoving = true;
+        // 500 ms of 8 steps/ms = 4000 steps = one turn of a 1000 P/R encoder
+        double frameAcc = 0;
+        for (int ms = 0; ms < 500; ++ms) {
+            unsigned char cc[3] = {0xB0, 0x10, 64 + 8};
+            tt.HandleMessage(cc, 3, t);
+            in.Update(t, 0.001, eng);
+            touchedWhileMoving = touchedWhileMoving && in.touched;
+            frameAcc += sr / 1000.0;
+            while (frameAcc >= block) { eng.Render(buf.data(), block); all.insert(all.end(), buf.begin(), buf.end()); frameAcc -= block; }
+            t += 0.001;
+        }
+        for (int b = 0; b < 4; ++b) { in.Update(t, 0.001, eng); eng.Render(buf.data(), block); t += double(block) / sr; }
+        double turns = (eng.outPos.load() - start) / fpr2;
+        std::printf("  turntable: 4000 steps moved the record %.4f turns\n", turns);
+        r.Check(touchedWhileMoving, "turning the platter grabs the record");
+        r.Check(std::fabs(turns - 1.0) < 0.002, "platter is 1:1 with the record");
+        for (int b = 0; b < 30; ++b) { in.Update(t, 0.005, eng); t += 0.005; }
+        r.Check(!in.touched, "record is released once the platter stops (auto-touch)");
+
+        unsigned char lsb[3] = {0xB0, 0x27, 0}, msbHi[3] = {0xB0, 0x07, 127}, msbLo[3] = {0xB0, 0x07, 0};
+        in.cfg.faderIdleOpen = true;
+        tt.HandleMessage(lsb, 3, t); tt.HandleMessage(msbHi, 3, t); in.Update(t, 0.001, eng);
+        r.Check(eng.faderGain.load() < 0.01f, "turntable fader cuts the sound");
+        tt.HandleMessage(lsb, 3, t); tt.HandleMessage(msbLo, 3, t); in.Update(t, 0.001, eng);
+        r.Check(eng.faderGain.load() > 0.99f, "turntable fader opens the sound");
+
+        unsigned char handOn[3] = {0x90, 0x34, 127}, handOff[3] = {0x90, 0x34, 0}, play[3] = {0x90, 0x30, 127};
+        tt.HandleMessage(handOn, 3, t); in.Update(t, 0.001, eng);
+        r.Check(in.touched, "P1 holds the record while the platter is still");
+        tt.HandleMessage(handOff, 3, t); in.Update(t, 0.001, eng);
+        r.Check(!in.touched, "releasing P1 lets go");
+        tt.TakePresses(); // discard the P1 press from above
+        tt.HandleMessage(play, 3, t);
+        auto presses = tt.TakePresses();
+        r.Check(presses.size() == 1 && presses[0] == 0 && in.cfg.tt.buttons[0] == int(Bind::Motor),
+                "K1 press is reported (mapped to motor start/stop)");
+        in.turntable = nullptr;
+        eng.deckSample = ahh.get();
+    }
+
+    // 6) Beat + audio sanity
     eng.beatPlaying = true;
     run(1.0, t);
     bool finite = true;

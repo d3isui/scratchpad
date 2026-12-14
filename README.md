@@ -17,8 +17,8 @@ Grab the latest build from **[Releases](../../releases)**:
 
 | Platform | File | Notes |
 |---|---|---|
-| Windows 10/11 (64-bit) | `ScratchPad-1.0.0-windows-x64.zip` | Unzip and run `scratchpad.exe`. No installer, no DLLs. |
-| Linux (x86-64) | `ScratchPad-1.0.0-linux-x86_64.tar.gz` | Extract and run `./scratchpad`. Needs glibc 2.35+ (Ubuntu 22.04 or newer). |
+| Windows 10/11 (64-bit) | `ScratchPad-<version>-windows-x64.zip` | Unzip and run `scratchpad.exe`. No installer, no DLLs. |
+| Linux (x86-64) | `ScratchPad-<version>-linux-x86_64.tar.gz` | Extract and run `./scratchpad`. Needs glibc 2.35+ (Ubuntu 22.04 or newer). |
 
 Windows SmartScreen may warn because the executable isn't code-signed. Click *More info → Run anyway*.
 
@@ -53,7 +53,7 @@ No controller? Drag the record with the mouse and hold Space to cut.
 - **Scratch trace**: record position over time, with sound-on and cut segments drawn differently (like turntablist TTM notation). It's useful for checking your timing.
 - Six accent colours, interface scaling, first-run quick start.
 
-**Fine-tuning** (Settings → Audio, Controller, Buttons, Feel, Fader, Display)
+**Fine-tuning** (Settings → Audio, Controller, Turntable, Buttons, Feel, Fader, Display)
 
 ![Settings](docs/settings.png)
 
@@ -62,6 +62,7 @@ No controller? Drag the record with the mouse and hold Space to cut.
 - **Feel**: circle gearing, position throw, auto-grab, top speed, LT role and throw, hand response, motor start and brake, RPM, pitch range.
 - **Fader**: rest state, curve, cut-in, cut softness.
 - **Audio**: output device, buffer size (64–1024 frames), stop or loop at sample ends, soft limiter or hard clip.
+- **Turntable**: MIDI port, steps per turn, direction, auto-touch and release time, fader direction, button functions.
 - **Display**: UI scale, accent colour, trace length, waveform zoom, tooltips.
 - Settings, loaded samples, cue points and window size are remembered. *About → Reset all settings* restores the defaults.
 
@@ -148,7 +149,8 @@ cmake --build build-win
 | File | Role |
 |---|---|
 | `src/engine.*` | Audio thread. The platter is a critically-damped spring that follows the "hand" while touched and is driven by a motor with start and brake ramps when released. Catmull-Rom playback, speed-aware low-pass, DC blocker, ~0.6 ms fader gate. |
-| `src/input.*` | Turns sticks, triggers, buttons, mouse and keys into one "hand rotation" value plus a touch flag and fader gain. It runs on its own ~1 kHz thread, so scratching never waits on rendering. |
+| `src/input.*` | Turns sticks, triggers, buttons, mouse, keys and the hardware turntable into one "hand rotation" value plus a touch flag and fader gain. It runs on its own ~1 kHz thread, so scratching never waits on rendering. |
+| `src/midi_turntable.*` | USB MIDI input for the ScratchPad Turntable (via RtMidi), with hot-plug. |
 | `src/ui.cpp` | The interface: Dear ImGui with custom-drawn widgets. |
 | `src/sample.*` | Decoding plus the built-in synthesized sounds. |
 | `src/app.*` | Library, settings, recording, threads. |
@@ -159,6 +161,17 @@ ScratchPad also has a DIY turntable: an RP2040 fightstick board plus a rotary en
 arcade buttons. It shows up as a USB MIDI device. The firmware, wiring guide and a Mixxx mapping are in
 [`firmware/turntable-rp2040`](firmware/turntable-rp2040).
 
+The ScratchPad app connects to it automatically: plug it in and the top bar shows *ScratchPad Turntable*.
+- **Platter:** one turn of the platter is one turn of the virtual record (33 or 45 RPM).
+- **Touch:** moving the platter grabs the record, and it plays on 80 ms after you stop. Hold **P1** to keep it held
+  while still.
+- **Fader:** works like RT, with the same curve, cut-in and rest settings.
+- **Buttons:** K1 start/stop, K2 back to cue, K3 set cue, K4 record, P2 cut, P3/P4 and Up/Down change samples,
+  Start or A2 toggles the beat. All remappable.
+
+A gamepad and the turntable can be used together. Everything is tunable in **Settings → Turntable**: port, steps per
+turn, direction, touch behaviour, fader direction and button functions.
+
 ## Roadmap
 
 - MIDI / HID output so the same controller can drive Mixxx
@@ -168,4 +181,4 @@ Contributions are welcome. Open an issue or a pull request.
 
 ## License
 
-[MIT](LICENSE). Third-party components: SDL3 (zlib), Dear ImGui (MIT), miniaudio (public domain / MIT-0), Roboto and Cousine fonts (Apache 2.0).
+[MIT](LICENSE). Third-party components: SDL3 (zlib), Dear ImGui (MIT), miniaudio (public domain / MIT-0), RtMidi (MIT-style), Roboto and Cousine fonts (Apache 2.0).

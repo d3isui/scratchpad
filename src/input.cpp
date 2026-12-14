@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "engine.h"
+#include "midi_turntable.h"
 
 static constexpr double kPi = 3.14159265358979323846;
 
@@ -91,6 +92,16 @@ void InputConfig::ResetBindings() {
     set(Bind::Record, SDL_GAMEPAD_BUTTON_BACK);
 }
 
+void TurntableConfig::ResetButtons() {
+    static const Bind defaults[16] = {
+        Bind::Motor,      Bind::JumpCue,    Bind::SetCue, Bind::Record,  // K1 K2 K3 K4
+        Bind::Hand,       Bind::Cut,        Bind::NextSample, Bind::PrevSample, // P1 P2 P3 P4
+        Bind::Beat,       Bind::Count,      Bind::NextMode, Bind::NextSample, // Start Home Select Down
+        Bind::PrevSample, Bind::Beat,       Bind::Count,  Bind::Count,   // Up A2 L3 R3
+    };
+    for (int i = 0; i < 16; ++i) buttons[i] = defaults[i] == Bind::Count ? -1 : int(defaults[i]);
+}
+
 static float Axis(SDL_Gamepad* p, SDL_GamepadAxis a) {
     return std::clamp(SDL_GetGamepadAxis(p, a) / 32767.0f, -1.0f, 1.0f);
 }
@@ -166,11 +177,15 @@ void InputSystem::OnButton(SDL_JoystickID id, Uint8 button, bool down, std::vect
 }
 
 void InputSystem::MouseScratch(bool active, double deltaRevs) {
+    // Called before Update on the same thread: mouse motion in this call counts from the touch start
+    if (active && !mouseTouch && !prevTouched_) pendingBase_ = hand, hasPendingBase_ = true;
     mouseTouch = active;
     if (active) hand += deltaRevs;
 }
 
 void InputSystem::Update(double now, double dt, AudioEngine& eng) {
+    const double handAtStart = hasPendingBase_ ? pendingBase_ : hand;
+    hasPendingBase_ = false;
     float lx = 0, ly = 0, rx = 0, ry = 0;
     lt = rt = 0;
     if (simulate) {
@@ -252,12 +267,43 @@ void InputSystem::Update(double now, double dt, AudioEngine& eng) {
         ltActive_ = false;
     }
 
-    touched = stickTouch || ltActive_ || holdTouch || mouseTouch;
+    // Hardware turntable: the platter is 1:1 with the virtual record
+    bool ttHand = false, ttCut = false;
+    float ttPress = 0;
+    ttTouched = false;
+    ttConnected = turntable && turntable->Connected();
+    if (turntable) {
+        const TurntableConfig& tc = cfg.tt;
+        int64_t c = turntable->counts.load(std::memory_order_acquire);
+        if (!ttSynced_) { ttLastCounts_ = ttRpmCounts_ = c; ttRpmTime_ = now; ttSynced_ = true; }
+        int64_t d = c - ttLastCounts_;
+        ttLastCounts_ = c;
+        if (d != 0 && tc.countsPerRev > 0) hand += double(d) / tc.countsPerRev * (tc.reverse ? -1.0 : 1.0);
+        if (now - ttRpmTime_ >= 0.1) {
+            ttRpm = float(double(c - ttRpmCounts_) / std::max(1, tc.countsPerRev) / (now - ttRpmTime_) * 60.0) *
+                    (tc.reverse ? -1.0f : 1.0f);
+            ttRpmCounts_ = c;
+            ttRpmTime_ = now;
+        }
+        ttHeld = turntable->held.load();
+        for (int i = 0; i < 16; ++i) {
+            if (!(ttHeld & (1u << i))) continue;
+            if (tc.buttons[i] == int(Bind::Hand)) ttHand = true;
+            if (tc.buttons[i] == int(Bind::Cut)) ttCut = true;
+        }
+        bool moving = (now - turntable->lastMotion.load()) * 1000.0 < tc.releaseMs;
+        ttTouched = ttHand || (tc.autoTouch && moving);
+        ttFader = turntable->fader.load();
+        if (ttFader >= 0) ttPress = tc.faderReverse ? 1.0f - ttFader : ttFader;
+    }
+
+    touched = stickTouch || ltActive_ || holdTouch || mouseTouch || ttTouched;
 
     // Crossfader gate
     float press = rt;
     if (cfg.ltRole == LtRole::Fader) press = std::max(press, lt);
-    if (cutHeld || keyCut) press = 1.0f;
+    press = std::max(press, ttPress);
+    if (cutHeld || keyCut || ttCut) press = 1.0f;
     faderPress = press;
     static const float widths[3] = {0.015f, 0.12f, 0.45f};
     float width = widths[int(cfg.curve)];
@@ -265,6 +311,8 @@ void InputSystem::Update(double now, double dt, AudioEngine& eng) {
     float c = x * x * (3 - 2 * x);
     gain = cfg.faderIdleOpen ? 1.0f - c : c;
 
+    if (touched && !prevTouched_) eng.touchBase.store(handAtStart, std::memory_order_release);
+    prevTouched_ = touched;
     eng.hand.store(hand, std::memory_order_release);
     eng.touch.store(touched, std::memory_order_release);
     eng.faderGain.store(gain, std::memory_order_release);

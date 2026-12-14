@@ -111,6 +111,12 @@ Checklist:
 3. Type `c` and slide the fader end to end a few times.
 4. Press each button and watch its name appear.
 
+## ScratchPad app
+
+ScratchPad 1.1 and later connect automatically. Plug the turntable in and the top bar shows *ScratchPad Turntable*.
+Tune it in **Settings → Turntable**. Set *Steps per turn* to 4 × your encoder's P/R; the default 4000 matches a
+1000 P/R encoder. The fader, cut and hand buttons work the same way as in the Mixxx mapping below.
+
 ## Mixxx
 
 1. Copy both files from [`mixxx/`](mixxx) into your Mixxx controllers folder:
@@ -159,6 +165,5 @@ cmake --build build      # -> build/scratchpad-turntable.uf2
 
 - USB IDs are the pid.codes *test* IDs (`1209:0001`). They're fine for development; a free pid.codes ID should be
   requested before a public hardware release.
-- Planned: a capacitive touch platter (a real "hand on record" sensor), LED feedback from Mixxx, and native support
-  in the ScratchPad desktop app.
+- Planned: a capacitive touch platter (a real "hand on record" sensor) and LED feedback.
 - The quadrature decoder (`src/quadrature_encoder.pio`) is from the Raspberry Pi pico-examples, BSD-3-Clause.

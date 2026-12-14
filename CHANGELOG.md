@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (2026-12-14)
+
+- **Hardware turntable support:** the app connects to the ScratchPad Turntable (RP2040 + rotary encoder) over USB
+  MIDI, with hot-plug. The platter is 1:1 with the virtual record. Auto-touch grabs on movement and a hand button
+  holds the record. The turntable fader works like RT and its 16 buttons are remappable.
+- New **Settings → Turntable** tab
+- Scratches no longer lose the first few milliseconds of motion: the record is anchored to where your hand was
+  when the touch began, not to the next audio block
+- RP2040 turntable firmware (first pass) and Mixxx mapping in `firmware/turntable-rp2040`, built by CI
+
 ## 1.0.0 (2026-12-09)
 
 First public release.

@@ -9,6 +9,7 @@
 
 #include "engine.h"
 #include "input.h"
+#include "midi_turntable.h"
 #include "sample.h"
 #include "settings.h"
 
@@ -36,6 +37,7 @@ public:
     AudioEngine engine;
     InputSystem input;   // owned by the input thread (guard with inputMutex)
     InputSystem ui;      // UI-thread snapshot of `input`, refreshed every frame
+    MidiTurntable turntable; // hardware turntable over USB MIDI
     std::vector<TracePoint> uiTrace; // UI-thread copy of recent trace points, oldest first
     std::mutex inputMutex;
     Settings settings;
@@ -83,7 +85,7 @@ public:
     // Input runs on its own ~1 kHz thread so scratching never waits on rendering.
     void StartInputThread();
     void StopInputThread();
-    void PollMain();                 // UI thread: dropped/opened files, recorder
+    void PollMain();                 // UI thread: dropped/opened files, recorder, turntable hot-plug
     void BeginUiFrame(double now);   // snapshot input + trace for drawing
     void EndUiFrame(bool mouseActive, double mouseDelta); // write UI edits back to the input thread
 
@@ -95,6 +97,7 @@ public:
     void UseAsBeat(int idx); // -1 = built-in
     void SetBeatBpm(float bpm);
     void DoAction(Action a);
+    void DoBind(int bind);   // a "press" function from a remappable button (hold functions are ignored)
     void ToggleMotor();
     void ToggleBeat();
     void ToggleRecord();
