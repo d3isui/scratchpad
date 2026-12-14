@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
 #include <vector>
 
 #include "engine.h"
 #include "input.h"
 #include "midi_turntable.h"
+#include "kits.h"
 #include "beat/beat.h"
 #include "beat/sequencer.h"
 #include "beat/studio.h"
@@ -17,6 +21,23 @@
 #include "sample.h"
 
 namespace {
+// Minimal 16-bit mono WAV writer for test files
+bool WriteTestWav(const std::string& path, const std::vector<float>& x, uint32_t sr) {
+    std::vector<uint8_t> b(44 + x.size() * 2);
+    auto u32 = [&](size_t o, uint32_t v) { for (int i = 0; i < 4; ++i) b[o + i] = uint8_t(v >> (8 * i)); };
+    auto u16 = [&](size_t o, uint16_t v) { b[o] = uint8_t(v); b[o + 1] = uint8_t(v >> 8); };
+    std::memcpy(&b[0], "RIFF", 4); u32(4, uint32_t(36 + x.size() * 2)); std::memcpy(&b[8], "WAVEfmt ", 8);
+    u32(16, 16); u16(20, 1); u16(22, 1); u32(24, sr); u32(28, sr * 2); u16(32, 2); u16(34, 16);
+    std::memcpy(&b[36], "data", 4); u32(40, uint32_t(x.size() * 2));
+    for (size_t i = 0; i < x.size(); ++i) {
+        int v = int(std::lround(std::clamp(x[i], -1.0f, 1.0f) * 32767));
+        u16(44 + i * 2, uint16_t(int16_t(v)));
+    }
+    std::string dir = path.substr(0, path.find_last_of("/\\"));
+    SDL_CreateDirectory(dir.c_str());
+    return SDL_SaveFile(path.c_str(), b.data(), b.size());
+}
+
 struct Result {
     bool ok = true;
     void Check(bool cond, const char* what) {
@@ -305,6 +326,150 @@ int RunSelfTest(const char* wavOut) {
         bool undone = studio.proj.bpm != 133;
         studio.Redo();
         r.Check(undone && studio.proj.bpm == 133, "undo / redo");
+    }
+
+    // ------------------------------------------------------------------
+    // Drum kits
+    // ------------------------------------------------------------------
+    std::printf("Drum kit tests\n");
+    {
+        using namespace beat;
+        struct G { const char* n; int slot; } guesses[] = {
+            {"Kicks/Kick 01.wav", Kick}, {"BD_808_long.wav", Kick}, {"Snares/SD Crack.wav", Snare},
+            {"snare_tight.wav", Snare}, {"Clap 3.wav", Clap}, {"hh_closed_01.wav", HatClosed},
+            {"Hats/HiHat 2.wav", HatClosed}, {"Hats/OH Long.wav", HatOpen}, {"Open Hat.wav", HatOpen},
+            {"Rimshot.wav", Rim}, {"Toms/Low Tom.wav", Tom}, {"Perc/Shaker.wav", Perc},
+            {"FX/riser.wav", Perc}, {"pad C minor.wav", -1}};
+        bool allGuess = true;
+        for (auto& g : guesses) {
+            int got = KitManager::GuessSlot(g.n);
+            if (got != g.slot) { std::printf("  '%s' -> %d (want %d)\n", g.n, got, g.slot); allGuess = false; }
+        }
+        r.Check(allGuess, "file names map to the right drum tracks");
+
+        // A folder of drum one-shots, like a downloaded pack
+        const char* tmpEnv = SDL_getenv("TEMP") ? SDL_getenv("TEMP") : SDL_getenv("TMPDIR") ? SDL_getenv("TMPDIR") : "/tmp";
+        std::string root = JoinPath(tmpEnv, "scratchpad-kittest-" + std::to_string(SDL_GetTicksNS() % 1000000007ull));
+        std::string pack = JoinPath(root, "Test Pack");
+        const uint32_t ksr = 44100;
+        std::mt19937 rng(3);
+        std::uniform_real_distribution<float> U(-1, 1);
+        auto tone = [&](double f, double secs, double dec) {
+            std::vector<float> v(size_t(secs * ksr));
+            for (size_t i = 0; i < v.size(); ++i) v[i] = float(0.8 * std::sin(2 * 3.14159265 * f * i / ksr) * std::exp(-double(i) / ksr * dec));
+            return v;
+        };
+        auto noise = [&](double secs, double dec) {
+            std::vector<float> v(size_t(secs * ksr));
+            for (size_t i = 0; i < v.size(); ++i) v[i] = float(0.6 * U(rng) * std::exp(-double(i) / ksr * dec));
+            return v;
+        };
+        bool wrote = WriteTestWav(JoinPath(pack, "Kicks/Kick 01.wav"), tone(60, 0.5, 6), ksr) &&
+                     WriteTestWav(JoinPath(pack, "Kicks/Kick 02.wav"), tone(55, 0.5, 6), ksr) &&
+                     WriteTestWav(JoinPath(pack, "Snares/SD Crack.wav"), noise(0.3, 12), ksr) &&
+                     WriteTestWav(JoinPath(pack, "Hats/HH 1.wav"), noise(0.1, 40), ksr) &&
+                     WriteTestWav(JoinPath(pack, "Hats/OH.wav"), noise(0.6, 5), ksr) &&
+                     WriteTestWav(JoinPath(pack, "Clap.wav"), noise(0.4, 15), ksr) &&
+                     WriteTestWav(JoinPath(pack, "pad.wav"), tone(220, 1.0, 1), ksr);
+        SDL_SaveFile(JoinPath(pack, "readme.txt").c_str(), "hi", 2);
+        auto cands = KitManager::ScanFolder(pack);
+        int picks[kDrumTracks];
+        KitManager::AutoMap(cands, picks);
+        auto pickName = [&](int s) { return picks[s] >= 0 ? cands[picks[s]].rel : std::string("-"); };
+        r.Check(wrote && cands.size() == 7, "kit import finds every audio file in the folder tree (and skips others)");
+        r.Check(pickName(Kick) == "Kicks/Kick 01.wav" && pickName(Snare) == "Snares/SD Crack.wav" &&
+                    pickName(HatClosed) == "Hats/HH 1.wav" && pickName(HatOpen) == "Hats/OH.wav" &&
+                    pickName(Clap) == "Clap.wav" && pickName(Rim) == "-" && pickName(Perc) == "pad.wav",
+                "auto-mapping picks one sound per track");
+
+        KitManager km;
+        km.Scan(JoinPath(root, "kits"));
+        std::string paths[kDrumTracks], err;
+        for (int s = 0; s < kDrumTracks; ++s) paths[s] = picks[s] >= 0 ? cands[picks[s]].path : "";
+        std::vector<std::string> extra;
+        for (auto& c : cands) extra.push_back(c.path);
+        bool inst = km.Install("Test Kit", paths, extra, err);
+        const KitInfo* k = km.Find("Test Kit");
+        r.Check(inst && k && k->files.size() == 7 && k->slots[Kick] == "Kick 01.wav" && k->slots[Rim].empty(),
+                "kit installs as a self-contained folder");
+
+        // The kit plays through Beat Lab
+        BeatStudio studio(sr);
+        studio.proj = DefaultProject();
+        studio.proj.kit = "Test Kit";
+        auto lookup = [&](const std::string& key) -> const Sample* {
+            const KitInfo* kk = km.Find(studio.proj.kit);
+            if (key.rfind("kit:", 0) == 0 && kk) {
+                int t = std::atoi(key.c_str() + 4);
+                return kk->slots[t].empty() ? nullptr : km.GetSample(JoinPath(kk->dir, kk->slots[t]), sr);
+            }
+            if (key.rfind("kitfile:", 0) == 0 && kk) return km.GetSample(JoinPath(kk->dir, key.substr(8)), sr);
+            if (key.rfind("file:", 0) == 0) return km.GetSample(key.substr(5), sr);
+            return nullptr;
+        };
+        for (auto& d : studio.proj.drums) { d.decay = 1; d.tone = 0; d.tune = 0; }
+        studio.MarkDirty();
+        studio.Publish(lookup);
+        const Snapshot* snap = studio.Latest();
+        const Sample* kickS = lookup("kit:0");
+        bool usesKit = snap && kickS && snap->drums[Kick].frames == kickS->frames && std::fabs(snap->drums[Kick].rate - 1.0f) < 1e-4f;
+        // Rim has no kit sound, so it stays synthesized
+        bool rimSynth = snap && snap->drums[Rim].frames > 0 && snap->drums[Rim].frames != snap->drums[Kick].frames;
+        r.Check(usesKit && rimSynth, "kit sounds replace the synth per track, empty slots stay synth");
+
+        // Decay shortens, tone darkens
+        uint32_t fullLen = snap ? snap->drums[HatOpen].frames : 0;
+        auto hfEnergy = [](const float* d, uint32_t n) {
+            double e = 0;
+            for (uint32_t i = 1; i < n; ++i) e += double(d[i] - d[i - 1]) * (d[i] - d[i - 1]);
+            return e;
+        };
+        double hfBefore = snap ? hfEnergy(snap->drums[HatOpen].data, fullLen) : 0;
+        studio.proj.drums[HatOpen].decay = 0.4f;
+        studio.proj.drums[HatOpen].tone = -0.8f;
+        studio.proj.drums[Kick].tune = 12;
+        studio.MarkDirty();
+        studio.Publish(lookup);
+        snap = studio.Latest();
+        bool shorter = snap && snap->drums[HatOpen].frames < fullLen * 0.75;
+        bool darker = snap && hfEnergy(snap->drums[HatOpen].data, snap->drums[HatOpen].frames) < hfBefore * 0.2;
+        bool tuned = snap && std::fabs(snap->drums[Kick].rate - 2.0f) < 1e-3f;
+        r.Check(shorter && darker && tuned, "decay, tone and tune work on samples");
+
+        // Rendering with the kit is clean
+        std::string e3;
+        auto loop = studio.RenderLoop(e3);
+        float pk = 0;
+        bool fin = loop != nullptr;
+        if (loop) for (float v : loop->data) { pk = std::max(pk, std::fabs(v)); fin = fin && std::isfinite(v); }
+        r.Check(fin && pk > 0.05f && pk <= 0.99f, "a beat with a sample kit renders cleanly");
+
+        // Portable beats: save with a bundle, then open on a "different computer" without the kit
+        studio.proj.drums[Perc].sample = "file:" + JoinPath(pack, "pad.wav");
+        std::string beatFile = JoinPath(root, "share/My Beat.spbeat");
+        SDL_CreateDirectory(JoinPath(root, "share").c_str());
+        std::string text = Serialize(studio.proj);
+        SDL_SaveFile(beatFile.c_str(), text.data(), text.size());
+        std::string bdir = KitManager::BundleDirFor(beatFile);
+        bool bundled = km.WriteBundle(studio.proj, bdir, err);
+        SDL_PathInfo pi;
+        bundled = bundled && SDL_GetPathInfo(JoinPath(bdir, "kit.spkit").c_str(), &pi) && SDL_GetPathInfo(JoinPath(bdir, "pad.wav").c_str(), &pi);
+        RemoveDirRecursive(pack); // the original pack is gone on the other computer
+        KitManager other;
+        other.Scan(JoinPath(root, "kits-other"));
+        Project opened;
+        std::string perr;
+        bool parsed = Deserialize(text, opened, perr);
+        std::string msg = other.ResolveBundle(opened, bdir, nullptr);
+        const KitInfo* ok2 = other.Find("Test Kit");
+        bool relinked = opened.drums[Perc].sample == "file:" + JoinPath(bdir, "pad.wav");
+        std::printf("  bundle: %s\n", msg.c_str());
+        r.Check(bundled && parsed && opened.kit == "Test Kit" && ok2 && ok2->slots[Kick] == "Kick 01.wav" && relinked,
+                "shared beats bring their kit and sounds along");
+
+        bool removed = km.Remove("Test Kit", err) && !km.Find("Test Kit");
+        r.Check(removed, "kits can be deleted");
+        RemoveDirRecursive(root);
     }
 
     if (wavOut) {

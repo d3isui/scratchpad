@@ -139,6 +139,8 @@ int main(int argc, char** argv) {
         if (const char* v = SDL_getenv("SCRATCHPAD_SHOT_VIEW")) app.view = SDL_atoi(v);
         if (const char* t = SDL_getenv("SCRATCHPAD_SHOT_TRACK")) { void BeatLabSelectTrack(int); BeatLabSelectTrack(SDL_atoi(t)); }
         if (const char* a = SDL_getenv("SCRATCHPAD_SHOT_ACCENT")) { app.accent = SDL_atoi(a); app.themeDirty = true; }
+        if (const char* k = SDL_getenv("SCRATCHPAD_SHOT_KITS")) app.kits.Scan(k);
+        if (const char* k = SDL_getenv("SCRATCHPAD_SHOT_KIT")) { app.studio->proj.kit = k; app.studio->MarkDirty(); }
         app.ToggleBeat();
         if (Sample* d = app.Deck()) { d->cue = 0.3 * app.engine.sampleRate; app.Seek(d->cue); }
         app.PushToast("Loaded Ahhh (synth vocal)");
@@ -220,6 +222,12 @@ int main(int argc, char** argv) {
             app.BeginUiFrame(now);
             static bool shotSettings = screenshot && SDL_getenv("SCRATCHPAD_SHOT_SETTINGS");
             if (shotSettings && now > 3.0) { UiOpenSettings(app, SDL_atoi(SDL_getenv("SCRATCHPAD_SHOT_SETTINGS"))); shotSettings = false; }
+            static bool shotKit = screenshot && (SDL_getenv("SCRATCHPAD_SHOT_IMPORT") || SDL_getenv("SCRATCHPAD_SHOT_MANAGE"));
+            if (shotKit && now > 3.0) {
+                void BeatLabShowKitDialog(App&, const char* importFolder);
+                BeatLabShowKitDialog(app, SDL_getenv("SCRATCHPAD_SHOT_IMPORT"));
+                shotKit = false;
+            }
             UiHandleKeys(app);
             UiDraw(app, now);
             bool mouseActive = false;

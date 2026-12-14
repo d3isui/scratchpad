@@ -147,6 +147,7 @@ void App::Init(bool loadUserState) {
     SelectDeck(deckIndex);
 
     studio = std::make_unique<beat::BeatStudio>(sr);
+    if (loadUserState) kits.Scan(KitsDir());
     {
         std::string err;
         std::string autosave = BeatsDir() + "/current.spbeat";
@@ -411,6 +412,105 @@ std::string App::BeatsDir() const {
     return dir;
 }
 
+std::string App::KitsDir() const {
+    std::string dir;
+    if (char* pref = SDL_GetPrefPath("ScratchPad", "ScratchPad")) {
+        dir = std::string(pref) + "kits";
+        SDL_free(pref);
+        SDL_CreateDirectory(dir.c_str());
+    }
+    return dir;
+}
+
+const Sample* App::LookupSound(const std::string& key) {
+    const uint32_t sr = engine.sampleRate;
+    auto kitDir = [&]() -> const KitInfo* { return studio->proj.kit.empty() ? nullptr : kits.Find(studio->proj.kit); };
+    if (key.rfind("kit:", 0) == 0) {
+        const KitInfo* k = kitDir();
+        int t = SDL_atoi(key.c_str() + 4);
+        if (!k || t < 0 || t >= beat::kDrumTracks || k->slots[t].empty()) return nullptr;
+        return kits.GetSample(JoinPath(k->dir, k->slots[t]), sr);
+    }
+    if (key.rfind("kitfile:", 0) == 0) {
+        const KitInfo* k = kitDir();
+        return k ? kits.GetSample(JoinPath(k->dir, key.substr(8)), sr) : nullptr;
+    }
+    if (key.rfind("file:", 0) == 0) return kits.GetSample(key.substr(5), sr);
+    for (auto& s : library)
+        if (SampleKey(*s) == key) return s.get();
+    return nullptr;
+}
+
+void App::SetKit(const std::string& name) {
+    if (studio->proj.kit == name) return;
+    studio->Checkpoint();
+    studio->proj.kit = name;
+    // Per-track picks from the previous kit don't exist in the new one
+    for (auto& d : studio->proj.drums)
+        if (d.sample.rfind("kitfile:", 0) == 0) d.sample.clear();
+    studio->MarkDirty();
+    PushToast(name.empty() ? std::string("Drums: ") + beat::StyleName(studio->proj.style) + " synth kit" : "Drums: " + name);
+}
+
+void SDLCALL OnKitFolderDialog(void* userdata, const char* const* files, int) {
+    if (!files || !files[0]) return;
+    App* app = static_cast<App*>(userdata);
+    std::lock_guard<std::mutex> lock(app->pendingMutex_);
+    app->pendingBeat_.push_back({2, files[0]});
+}
+
+void App::ImportKitDialog() {
+    SDL_ShowOpenFolderDialog(OnKitFolderDialog, this, window, nullptr, false);
+}
+
+bool App::TakeKitImport(std::string& folder) {
+    if (kitImports_.empty()) return false;
+    folder = kitImports_.front();
+    kitImports_.erase(kitImports_.begin());
+    return true;
+}
+
+struct DrumFileReq { App* app; int track; };
+
+void SDLCALL OnDrumFileDialog(void* userdata, const char* const* files, int) {
+    auto* req = static_cast<DrumFileReq*>(userdata);
+    if (files && files[0]) {
+        std::lock_guard<std::mutex> lock(req->app->pendingMutex_);
+        req->app->pendingBeat_.push_back({100 + req->track, files[0]});
+    }
+    delete req;
+}
+
+void App::ChooseDrumFileDialog(int track) {
+    static const SDL_DialogFileFilter filters[] = {{"Audio", "wav;mp3;flac"}};
+    SDL_ShowOpenFileDialog(OnDrumFileDialog, new DrumFileReq{this, track}, window, filters, 1, nullptr, false);
+}
+
+void App::PreviewSound(const Sample* s, float rate) {
+    if (!s || s->frames < 2) return;
+    studio->seq.Preview(s->data.data(), s->frames, 2, rate * float(s->sampleRate) / float(engine.sampleRate));
+}
+
+std::string App::BundleDirFor(const std::string& beatFile) const { return KitManager::BundleDirFor(beatFile); }
+
+// Copies the beat's kit and any per-track sound files next to the beat file, so it sounds the
+// same on another computer.
+void App::BundleSounds(const std::string& beatFile) {
+    std::string err;
+    if (!kits.WriteBundle(studio->proj, BundleDirFor(beatFile), err))
+        PushToast("Couldn't copy the drum sounds next to the beat: " + err, true);
+}
+
+void App::ResolveBundledSounds(const std::string& beatFile) {
+    std::string msg = kits.ResolveBundle(studio->proj, BundleDirFor(beatFile), [this](const std::string& key) {
+        for (auto& s : library)
+            if (SampleKey(*s) == key) return true;
+        return false;
+    });
+    studio->MarkDirty();
+    if (!msg.empty()) PushToast(msg, msg.find("not") != std::string::npos);
+}
+
 void App::NewBeat(beat::Style style) {
     studio->Checkpoint();
     std::random_device rd;
@@ -422,6 +522,7 @@ void App::NewBeat(beat::Style style) {
     p.chainLen = 4;
     p.chain[0] = 0; p.chain[1] = 1; p.chain[2] = 0; p.chain[3] = 2;
     p.chainOn = studio->proj.chainOn;
+    p.kit = studio->proj.kit; // a new beat keeps your drum kit
     studio->proj = p;
     studio->MarkDirty();
     beatPath.clear();
@@ -472,6 +573,7 @@ void App::LoadBeat(const std::string& path) {
         return;
     }
     beatPath = path;
+    ResolveBundledSounds(path);
     PushToast("Opened " + FileName(path));
 }
 
@@ -481,6 +583,7 @@ void App::SaveBeat(const std::string& path) {
         PushToast("Could not save beat: " + err, true);
         return;
     }
+    BundleSounds(path);
     beatPath = path;
     PushToast("Saved " + FileName(path));
 }
@@ -726,16 +829,24 @@ void App::PollMain() {
     }
     for (auto& b : beats) {
         if (b.first == 0) LoadBeat(b.second);
-        else SaveBeat(b.second);
+        else if (b.first == 1) SaveBeat(b.second);
+        else if (b.first == 2) kitImports_.push_back(b.second);
+        else if (b.first >= 100 && b.first < 100 + beat::kDrumTracks) {
+            int t = b.first - 100;
+            if (!LookupSound("file:" + b.second)) {
+                PushToast("Couldn't read " + BaseName(b.second), true);
+                continue;
+            }
+            studio->Checkpoint();
+            studio->proj.drums[t].sample = "file:" + b.second;
+            studio->MarkDirty();
+            studio->seq.Audition(t);
+        }
     }
     rec_->Drain(engine.recordRing);
 
     // Beat Lab: publish edits to the audio thread, autosave now and then
-    studio->Publish([this](const std::string& key) -> const Sample* {
-        for (auto& s : library)
-            if (SampleKey(*s) == key) return s.get();
-        return nullptr;
-    });
+    studio->Publish([this](const std::string& key) { return LookupSound(key); });
     double t = Now();
     if (t > nextAutosave_) {
         nextAutosave_ = t + 20.0;

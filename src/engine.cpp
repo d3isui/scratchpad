@@ -185,12 +185,15 @@ void AudioEngine::Render(float* out, uint32_t frames) {
     double wrapShift = 0; // keeps the hand target continuous when the record wraps around
     const double dcR = 1.0 - 2 * kPi * 18.0 / sr;
     const float dv = deckVol.load(), bv = beatVol.load(), mv = masterVol.load();
-    beat::Sequencer* seq = useSequencer.load() ? sequencer.load() : nullptr;
+    // The sequencer always runs (so Beat Lab auditions and sound previews are heard even while a
+    // library loop is the beat), but only plays its pattern when it is the beat source.
+    const bool seqIsBeat = useSequencer.load();
+    beat::Sequencer* seq = sequencer.load();
     if (seq) {
         if (seqBuf_.size() < size_t(frames) * 2) seqBuf_.resize(size_t(frames) * 2); // rare: huge device buffers
-        seq->Render(seqBuf_.data(), frames, beatPlaying.load());
+        seq->Render(seqBuf_.data(), frames, seqIsBeat && beatPlaying.load());
     }
-    const bool beatOn = !seq && beatPlaying.load() && beat && beat->frames > 1;
+    const bool beatOn = !seqIsBeat && beatPlaying.load() && beat && beat->frames > 1;
 
     float peakL = 0, peakR = 0;
     for (uint32_t i = 0; i < frames; ++i) {
@@ -240,12 +243,13 @@ void AudioEngine::Render(float* out, uint32_t frames) {
         if (seq) {
             bl = seqBuf_[size_t(i) * 2];
             brr = seqBuf_[size_t(i) * 2 + 1];
-        } else if (beatOn) {
+        }
+        if (beatOn) {
             size_t i0 = size_t(beatPos_);
             size_t i1 = (i0 + 1) % beat->frames;
             float f = float(beatPos_ - double(i0));
-            bl = beat->data[i0 * 2] + (beat->data[i1 * 2] - beat->data[i0 * 2]) * f;
-            brr = beat->data[i0 * 2 + 1] + (beat->data[i1 * 2 + 1] - beat->data[i0 * 2 + 1]) * f;
+            bl += beat->data[i0 * 2] + (beat->data[i1 * 2] - beat->data[i0 * 2]) * f;
+            brr += beat->data[i0 * 2 + 1] + (beat->data[i1 * 2 + 1] - beat->data[i0 * 2 + 1]) * f;
             beatPos_ += 1.0;
             if (beatPos_ >= beat->frames) beatPos_ -= beat->frames;
         }

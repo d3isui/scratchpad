@@ -41,6 +41,7 @@ void BeginEdit(App& app) {
     app.studio->CheckpointFrom(B.frameStart);
 }
 void Dirty(App& app) { app.studio->MarkDirty(); }
+void KitCombo(App& app, float w);
 
 // A slider confined to a box of width w at pos (LabeledSlider fills its parent's width).
 bool SliderBox(App& app, const char* id, ImVec2 pos, float w, const char* label, float* v, float mn, float mx,
@@ -249,7 +250,7 @@ void DrawHeader(App& app, ImVec2 a, ImVec2 b, double now) {
             if (ImGui::Selectable(StyleName(Style(s)), newStyle == s)) newStyle = s;
         ImGui::EndCombo();
     }
-    Tip("Style for New beat and Re-roll. Also sets the drum kit");
+    Tip("Style for New beat and Re-roll. Its synth drums play on any track your kit doesn't cover");
     x += S(128);
     if (Pill("##new", "New beat", ImVec2(x, y + S(3)), S(100), true)) app.NewBeat(Style(newStyle));
     Tip("Generate a complete beat in this style: drums, bass, chords, sounds, tempo and key (Ctrl+Z to undo)");
@@ -271,6 +272,7 @@ void DrawHeader(App& app, ImVec2 a, ImVec2 b, double now) {
             Scale sc = p.scale;
             ApplyStyleSound(p, Style(newStyle));
             p.bpm = bpm; p.key = key; p.scale = sc;
+            p.kit.clear();
             Dirty(app);
         }
         ImGui::EndPopup();
@@ -301,6 +303,7 @@ void DrawHeader(App& app, ImVec2 a, ImVec2 b, double now) {
         Dirty(app);
     }
     Tip("Copy the pattern to the next empty slot with a drum fill at the end");
+    x += S(72);
 
     rx = b.x - pad - S(96);
     if (Pill("##export", "Export WAV", ImVec2(rx, y + S(3)), S(96), true, col::teal)) app.ExportBeat();
@@ -310,6 +313,14 @@ void DrawHeader(App& app, ImVec2 a, ImVec2 b, double now) {
     Tip("Save as a .spbeat file (Ctrl+S)");
     rx -= S(84);
     if (Pill("##open", "Open", ImVec2(rx, y + S(3)), S(76))) app.OpenBeatDialog();
+    Tip("Open a .spbeat file");
+
+    // Drum kit picker in the space between
+    float kw = std::min(S(240), rx - x - S(8));
+    if (kw > S(90)) {
+        ImGui::SetCursorScreenPos(ImVec2(x, y + S(4)));
+        KitCombo(app, kw);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +508,338 @@ void DrawGrid(App& app, ImVec2 a, ImVec2 b) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Drum kits: picker, import / edit dialog, manager
+// ---------------------------------------------------------------------------
+struct KitEditorState {
+    bool open = false, requestOpen = false;
+    bool editing = false;          // editing an installed kit (vs importing a folder)
+    std::string folder;            // import source / installed kit dir
+    char name[64] = "";
+    std::vector<KitCandidate> cands;
+    int picks[kDrumTracks];
+    bool copyAll = true;
+    std::string error;
+    bool manageRequest = false;
+    std::string confirmDelete;
+} K;
+
+std::string Ellipsize(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    return "..." + s.substr(s.size() - (n - 3));
+}
+
+void OpenKitImport(App& app, const std::string& folder) {
+    K = KitEditorState();
+    K.folder = folder;
+    K.cands = KitManager::ScanFolder(folder);
+    KitManager::AutoMap(K.cands, K.picks);
+    std::string nm = BaseName(folder);
+    if (nm.empty()) nm = "My kit";
+    SDL_strlcpy(K.name, KitManager::SafeName(nm).c_str(), sizeof K.name);
+    K.copyAll = K.cands.size() <= 300;
+    if (K.cands.empty()) {
+        app.PushToast("No WAV, MP3 or FLAC files found in " + BaseName(folder), true);
+        return;
+    }
+    K.requestOpen = true;
+}
+
+void OpenKitEdit(const KitInfo& k) {
+    K = KitEditorState();
+    K.editing = true;
+    K.folder = k.dir;
+    SDL_strlcpy(K.name, k.name.c_str(), sizeof K.name);
+    for (auto& f : k.files) {
+        KitCandidate c;
+        c.path = JoinPath(k.dir, f);
+        c.rel = f;
+        c.slot = KitManager::GuessSlot(f, &c.score);
+        K.cands.push_back(c);
+    }
+    for (int s = 0; s < kDrumTracks; ++s) {
+        K.picks[s] = -1;
+        for (size_t i = 0; i < K.cands.size(); ++i)
+            if (K.cands[i].rel == k.slots[s]) K.picks[s] = int(i);
+    }
+    K.requestOpen = true;
+}
+
+void PreviewFile(App& app, const std::string& path) {
+    const Sample* s = app.kits.GetSample(path, app.engine.sampleRate);
+    if (s) app.PreviewSound(s);
+    else app.PushToast("Couldn't read " + BaseName(path), true);
+}
+
+// Small round play button; returns true when clicked
+bool PlayButton(const char* id, float size) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    bool hit = ImGui::InvisibleButton(id, ImVec2(size, size));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 c = ImGui::IsItemHovered() ? col::accent : col::dim;
+    dl->AddCircleFilled(p + ImVec2(size, size) * 0.5f, size * 0.5f, ImGui::IsItemHovered() ? WithAlpha(col::accent, 0.15f) : col::panel3, 20);
+    float r = size * 0.22f;
+    ImVec2 m = p + ImVec2(size * 0.53f, size * 0.5f);
+    dl->AddTriangleFilled(m + ImVec2(-r * 0.8f, -r), m + ImVec2(-r * 0.8f, r), m + ImVec2(r, 0), c);
+    return hit;
+}
+
+void KitCombo(App& app, float w) {
+    Project& p = P(app);
+    std::string label = p.kit.empty() ? std::string(StyleName(p.style)) + " synth" : p.kit;
+    if (!p.kit.empty() && !app.kits.Find(p.kit)) label += " (missing)";
+    ImGui::SetNextItemWidth(w);
+    if (ImGui::BeginCombo("##kit", ("Kit: " + label).c_str(), ImGuiComboFlags_HeightLarge)) {
+        std::string synth = std::string(StyleName(p.style)) + " synth kit";
+        if (ImGui::Selectable(synth.c_str(), p.kit.empty())) app.SetKit("");
+        if (!app.kits.Kits().empty()) {
+            ImGui::Separator();
+            for (auto& k : app.kits.Kits())
+                if (ImGui::Selectable(k.name.c_str(), p.kit == k.name)) app.SetKit(k.name);
+        }
+        ImGui::Separator();
+        if (ImGui::Selectable("Import kit from folder...")) app.ImportKitDialog();
+        if (ImGui::Selectable("Manage kits...")) K.manageRequest = true;
+        ImGui::EndCombo();
+    }
+    Tip("Drum kit for the eight drum tracks. Import any folder of one-shots: sounds are matched to tracks by name (kick, snare, hh, oh, clap...)");
+}
+
+const char* SlotHint(int s) {
+    switch (s) {
+        case Kick: return "kick, bd";
+        case Snare: return "snare, sd";
+        case Clap: return "clap, cp";
+        case HatClosed: return "hh, chh, hat";
+        case HatOpen: return "oh, open hat";
+        case Rim: return "rim, stick";
+        case Tom: return "tom";
+        default: return "perc, shaker...";
+    }
+}
+
+void DrawKitEditor(App& app) {
+    if (K.requestOpen) {
+        ImGui::OpenPopup("Kit editor");
+        K.requestOpen = false;
+        K.open = true;
+    }
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(S(640), ds.x - S(40)), 0));
+    ImGui::SetNextWindowPos(ds * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(24), S(20)));
+    if (!ImGui::BeginPopupModal("Kit editor", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        ImGui::PopStyleVar();
+        K.open = false;
+        return;
+    }
+    ImGui::PopStyleVar();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 hp = ImGui::GetCursorScreenPos();
+    SpacedText(dl, UiFont(), S(13), hp, col::accent, K.editing ? "EDIT KIT" : "IMPORT KIT", S(2));
+    ImGui::Dummy(ImVec2(1, S(22)));
+    char found[200];
+    std::snprintf(found, sizeof found, K.editing ? "%d sounds in this kit" : "Found %d sounds in %s", int(K.cands.size()),
+                  Ellipsize(K.folder, 60).c_str());
+    Note(found);
+    Gap(6);
+
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImGui::TextUnformatted("Name");
+    ImGui::SameLine(S(90));
+    ImGui::SetNextItemWidth(w - S(66));
+    ImGui::BeginDisabled(K.editing);
+    ImGui::InputText("##kitname", K.name, sizeof K.name);
+    ImGui::EndDisabled();
+    std::string safe = KitManager::SafeName(K.name);
+    if (!K.editing && app.kits.Find(safe)) Note("A kit with this name exists - installing replaces it.");
+    Gap(8);
+
+    for (int s = 0; s < kDrumTracks; ++s) {
+        ImGui::PushID(s);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(DrumName(s));
+        ImGui::SameLine(S(90));
+        int pick = K.picks[s];
+        std::string cur = pick >= 0 ? Ellipsize(K.cands[pick].rel, 64) : std::string("Synth sound");
+        ImGui::SetNextItemWidth(w - S(66) - S(36));
+        if (ImGui::BeginCombo("##pick", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("Synth sound", pick < 0)) K.picks[s] = -1;
+            // Likely matches first, then everything else
+            for (int pass = 0; pass < 2; ++pass) {
+                bool any = false;
+                for (size_t i = 0; i < K.cands.size(); ++i) {
+                    bool match = K.cands[i].slot == s;
+                    if (match != (pass == 0)) continue;
+                    if (!any) { ImGui::Separator(); any = true; }
+                    ImGui::PushID(int(i));
+                    if (ImGui::Selectable(Ellipsize(K.cands[i].rel, 72).c_str(), pick == int(i))) {
+                        K.picks[s] = int(i);
+                        PreviewFile(app, K.cands[i].path);
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (pick < 0) Tip(SlotHint(s));
+        ImGui::SameLine();
+        if (PlayButton("##play", ImGui::GetFrameHeight()) && pick >= 0) PreviewFile(app, K.cands[pick].path);
+        ImGui::PopID();
+    }
+    Gap(6);
+    if (!K.editing) {
+        int extra = 0;
+        for (size_t i = 0; i < K.cands.size(); ++i) {
+            bool used = false;
+            for (int s = 0; s < kDrumTracks; ++s) used = used || K.picks[s] == int(i);
+            extra += used ? 0 : 1;
+        }
+        if (extra > 0) {
+            char lbl[120];
+            std::snprintf(lbl, sizeof lbl, "Also copy the other %d sounds (to swap in per track later)", extra);
+            ImGui::Checkbox(lbl, &K.copyAll);
+        }
+        Note("Sounds are copied into ScratchPad's kits folder, so the original folder can move or go away.");
+    }
+    if (!K.error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, V4(col::rec));
+        ImGui::TextWrapped("%s", K.error.c_str());
+        ImGui::PopStyleColor();
+    }
+    Gap(10);
+    float bw = S(120);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - S(8));
+    if (PillButton("##kcancel", "Cancel", ImVec2(bw, S(32)), false, col::accent)) {
+        app.studio->seq.StopPreview();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, S(8));
+    if (PillButton("##kok", K.editing ? "Save" : "Install kit", ImVec2(bw, S(32)), true, col::accent)) {
+        std::string err;
+        bool ok;
+        if (K.editing) {
+            std::string slots[kDrumTracks];
+            for (int s = 0; s < kDrumTracks; ++s) slots[s] = K.picks[s] >= 0 ? K.cands[K.picks[s]].rel : "";
+            ok = app.kits.SaveSlots(K.name, slots, err);
+        } else {
+            std::string paths[kDrumTracks];
+            for (int s = 0; s < kDrumTracks; ++s) paths[s] = K.picks[s] >= 0 ? K.cands[K.picks[s]].path : "";
+            std::vector<std::string> extra;
+            if (K.copyAll)
+                for (auto& c : K.cands) extra.push_back(c.path);
+            ok = app.kits.Install(safe, paths, extra, err);
+        }
+        if (ok) {
+            app.studio->seq.StopPreview();
+            std::string name = K.editing ? std::string(K.name) : safe;
+            if (P(app).kit != name) app.SetKit(name);
+            else app.PushToast(K.editing ? "Kit saved" : "Kit installed: " + name);
+            app.studio->MarkDirty(); // reload the sounds
+            ImGui::CloseCurrentPopup();
+        } else {
+            K.error = err;
+        }
+    }
+    ImGui::EndPopup();
+}
+
+void DrawKitManager(App& app) {
+    if (K.manageRequest) {
+        ImGui::OpenPopup("Kits");
+        K.manageRequest = false;
+        K.confirmDelete.clear();
+    }
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(S(560), ds.x - S(40)), 0));
+    ImGui::SetNextWindowPos(ds * 0.5f, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(24), S(20)));
+    if (!ImGui::BeginPopupModal("Kits", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove)) {
+        ImGui::PopStyleVar();
+        return;
+    }
+    ImGui::PopStyleVar();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    SpacedText(dl, UiFont(), S(13), ImGui::GetCursorScreenPos(), col::accent, "DRUM KITS", S(2));
+    ImGui::Dummy(ImVec2(1, S(22)));
+    const float w = ImGui::GetContentRegionAvail().x;
+    if (app.kits.Kits().empty()) Note("No kits yet. Import a folder of drum one-shots to make one.");
+    std::string editName, delName;
+    for (auto& k : app.kits.Kits()) {
+        ImGui::PushID(k.name.c_str());
+        ImVec2 q = ImGui::GetCursorScreenPos();
+        dl->AddRectFilled(q, q + ImVec2(w, S(44)), col::panel2, S(8));
+        dl->AddText(UiFont(), S(15), q + ImVec2(S(12), S(6)), col::text, k.name.c_str());
+        int used = 0;
+        for (auto& sl : k.slots) used += sl.empty() ? 0 : 1;
+        char info[96];
+        std::snprintf(info, sizeof info, "%d of 8 tracks, %d sounds%s", used, int(k.files.size()), P(app).kit == k.name ? "  -  in use" : "");
+        dl->AddText(UiFont(), S(12), q + ImVec2(S(12), S(25)), col::dim, info);
+        float bx = q.x + w - S(8);
+        bool confirming = K.confirmDelete == k.name;
+        bx -= S(confirming ? 92 : 70);
+        ImGui::SetCursorScreenPos(ImVec2(bx, q.y + S(8)));
+        if (PillButton("##del", confirming ? "Really?" : "Delete", ImVec2(S(confirming ? 92 : 70), S(28)), confirming, col::rec)) {
+            if (confirming) delName = k.name;
+            else K.confirmDelete = k.name;
+        }
+        bx -= S(78);
+        ImGui::SetCursorScreenPos(ImVec2(bx, q.y + S(8)));
+        if (PillButton("##folder", "Folder", ImVec2(S(70), S(28)), false, col::accent)) {
+            std::string url = k.dir;
+            for (auto& ch : url) if (ch == '\\') ch = '/';
+            url = (url[0] == '/' ? "file://" : "file:///") + url;
+            SDL_OpenURL(url.c_str());
+        }
+        bx -= S(70);
+        ImGui::SetCursorScreenPos(ImVec2(bx, q.y + S(8)));
+        if (PillButton("##edit", "Edit", ImVec2(S(62), S(28)), false, col::accent)) editName = k.name;
+        ImGui::SetCursorScreenPos(q + ImVec2(0, S(50)));
+        ImGui::PopID();
+    }
+    if (!delName.empty()) {
+        std::string err;
+        bool inUse = P(app).kit == delName;
+        if (app.kits.Remove(delName, err)) {
+            if (inUse) app.SetKit("");
+            app.PushToast("Deleted kit " + delName);
+        } else {
+            app.PushToast("Couldn't delete the kit: " + err, true);
+        }
+        K.confirmDelete.clear();
+    }
+    Gap(8);
+    if (PillButton("##kimport", "Import from folder...", ImVec2(S(190), S(32)), true, col::accent)) {
+        app.ImportKitDialog();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(w - S(100) + ImGui::GetStyle().WindowPadding.x);
+    if (PillButton("##kdone", "Done", ImVec2(S(100), S(32)), false, col::accent)) ImGui::CloseCurrentPopup();
+    if (!editName.empty()) {
+        if (const KitInfo* k = app.kits.Find(editName)) OpenKitEdit(*k);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// What the drum editor's sound picker shows for a track
+std::string SoundLabel(App& app, int t) {
+    const Project& p = P(app);
+    const std::string& k = p.drums[t].sample;
+    std::string synth = std::string("Synth (") + StyleName(p.style) + ")";
+    if (k.empty()) {
+        const KitInfo* kit = p.kit.empty() ? nullptr : app.kits.Find(p.kit);
+        if (kit && !kit->slots[t].empty()) return "Kit: " + StripExtension(kit->slots[t]);
+        return synth;
+    }
+    if (k == "synth") return synth;
+    if (k.rfind("kitfile:", 0) == 0) return StripExtension(k.substr(8));
+    if (k.rfind("builtin:", 0) == 0) return k.substr(8);
+    if (k.rfind("file:", 0) == 0) return StripExtension(BaseName(k.substr(5)));
+    return StripExtension(BaseName(k));
+}
+
 // ---------------------------------------------------------------------------
 // Editors
 // ---------------------------------------------------------------------------
@@ -515,23 +858,49 @@ void DrumEditor(App& app, ImVec2 a, ImVec2 b) {
     std::string title = DrumName(t);
     for (auto& ch : title) ch = char(std::toupper((unsigned char)ch));
     SectionHeader(title.c_str());
-    std::string src = dp.sample.empty() ? std::string("Synth (") + StyleName(p.style) + " kit)" : dp.sample;
-    if (src.rfind("builtin:", 0) == 0) src = src.substr(8);
-    else if (!dp.sample.empty()) { size_t sl = src.find_last_of("/\\"); if (sl != std::string::npos) src = src.substr(sl + 1); }
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##src", src.c_str())) {
-        if (ImGui::Selectable("Synth (kit sound)", dp.sample.empty())) { BeginEdit(app); dp.sample.clear(); Dirty(app); }
-        for (auto& s : app.library) {
-            std::string key = App::SampleKey(*s);
-            if (ImGui::Selectable(s->name.c_str(), dp.sample == key)) { BeginEdit(app); dp.sample = key; Dirty(app); }
+    std::string src = SoundLabel(app, t);
+    const float playW = ImGui::GetFrameHeight();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - playW - S(6));
+    if (ImGui::BeginCombo("##src", src.c_str(), ImGuiComboFlags_HeightLarge)) {
+        auto pick = [&](const std::string& key) { BeginEdit(app); dp.sample = key; Dirty(app); app.studio->seq.Audition(t); };
+        const KitInfo* kit = p.kit.empty() ? nullptr : app.kits.Find(p.kit);
+        std::string kitLabel = kit && !kit->slots[t].empty() ? "Kit sound (" + StripExtension(kit->slots[t]) + ")"
+                                                              : std::string("Kit sound (") + StyleName(p.style) + " synth)";
+        if (ImGui::Selectable(kitLabel.c_str(), dp.sample.empty())) pick("");
+        if (kit && !kit->slots[t].empty())
+            if (ImGui::Selectable((std::string("Synth (") + StyleName(p.style) + ")").c_str(), dp.sample == "synth")) pick("synth");
+        if (kit && !kit->files.empty()) {
+            ImGui::SeparatorText(kit->name.c_str());
+            for (auto& f : kit->files) {
+                std::string key = "kitfile:" + f;
+                if (ImGui::Selectable(StripExtension(f).c_str(), dp.sample == key)) pick(key);
+            }
         }
+        if (!app.library.empty()) {
+            ImGui::SeparatorText("Sample library");
+            for (auto& s : app.library) {
+                std::string key = App::SampleKey(*s);
+                ImGui::PushID(key.c_str());
+                if (ImGui::Selectable(s->name.c_str(), dp.sample == key)) pick(key);
+                ImGui::PopID();
+            }
+        }
+        if (dp.sample.rfind("file:", 0) == 0) {
+            ImGui::SeparatorText("File");
+            ImGui::Selectable(BaseName(dp.sample.substr(5)).c_str(), true);
+        }
+        ImGui::Separator();
+        if (ImGui::Selectable("Choose file...")) app.ChooseDrumFileDialog(t);
         ImGui::EndCombo();
     }
-    Tip("Use the synthesized kit sound, or any sample from your library");
+    Tip("The kit's sound for this track, another sound from the kit, a library sample, or any WAV / MP3 / FLAC file");
+    ImGui::SameLine(0, S(6));
+    if (PlayButton("##aud", playW)) app.studio->seq.Audition(t);
+    Tip("Play this sound");
     Gap(4);
     Slider(app, "Tune", &dp.tune, -12, 12, "%+.1f st", 0);
-    Slider(app, "Decay", &dp.decay, 0.25f, 3.0f, "%.2fx", 1, "Length of the sound (synth only)");
-    Slider(app, "Tone", &dp.tone, -1, 1, "%+.2f", 0, "Darker / brighter (synth only)");
+    Slider(app, "Decay", &dp.decay, 0.25f, 3.0f, "%.2fx", 1, "Length of the sound (samples can only be made shorter)");
+    Slider(app, "Tone", &dp.tone, -1, 1, "%+.2f", 0, "Darker / brighter");
     Slider(app, "Level", &dp.level, 0, 1, "%.2f", 0.8f);
     Slider(app, "Pan", &dp.pan, -1, 1, "%+.2f", 0);
     Slider(app, "Reverb", &dp.send, 0, 1, "%.2f", 0);
@@ -847,6 +1216,11 @@ void MixEditor(App& app, ImVec2 a, ImVec2 b) {
 
 } // namespace
 
+void BeatLabShowKitDialog(App& app, const char* importFolder) {
+    if (importFolder) OpenKitImport(app, importFolder);
+    else K.manageRequest = true;
+}
+
 void BeatLabSelectTrack(int t) { B.sel = std::clamp(t, 0, kTracks); }
 
 void BeatLabKeys(App& app) {
@@ -888,4 +1262,9 @@ void DrawBeatLab(App& app, ImVec2 a, ImVec2 b, double now) {
         else if (B.sel == kKeysTrack) KeysEditor(app, e0, e1);
         else MixEditor(app, e0, e1);
     }
+
+    std::string folder;
+    if (app.TakeKitImport(folder)) OpenKitImport(app, folder);
+    DrawKitEditor(app);
+    DrawKitManager(app);
 }

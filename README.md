@@ -67,12 +67,22 @@ No controller? Drag the record with the mouse and hold Space to cut.
   - Swing, humanize, per-step velocity, chance and rolls (2–4 hits).
   - The closed hat chokes the open hat.
 - **Tracks:**
-  - Eight synthesized drum voices (kick, snare, clap, closed/open hat, rim, tom, perc) from five kits. Each voice has
-    tune, decay, tone, level, pan and reverb send, or can be swapped for any sample in your library.
+  - Eight drum voices (kick, snare, clap, closed/open hat, rim, tom, perc), synthesized in five styles or played
+    from **your own drum kits** (below). Each voice has tune, decay, tone, level, pan and reverb send, and can be
+    swapped for another kit sound, a library sample or any audio file.
   - **Bass** with Sub, Saw, Square or 808 sounds, filter, envelope, glide/slides and drive. It has a piano-roll
     editor that highlights the chord roots.
   - **Keys** with Electric piano, Pad or Organ sounds and a chord progression per half bar (triads, 7ths, 9ths in
     any key and in six scales).
+- **Your own drum kits:**
+  - *Kit → Import kit from folder…* takes any folder of one-shots (WAV, MP3, FLAC, subfolders included) and
+    assigns sounds to the eight tracks by name: `kick`/`bd`, `snare`/`sd`, `clap`/`cp`, `hh`/`chh`/`closed`,
+    `oh`/`open`, `rim`/`stick`, `tom`, `perc`/`shaker`/… Check and change the picks with a play button per track.
+  - Kits are copied into ScratchPad's data folder (`kits/`), so the original pack can move. They stay out of the
+    scratch sample list. *Manage kits…* edits, deletes or opens them.
+  - Tracks the kit leaves empty keep the style's synth sound. Decay shortens a sample, Tone darkens or brightens it.
+  - **Shared beats sound the same:** saving `My beat.spbeat` also writes a `My beat sounds` folder with the kit
+    and any other drum sounds it uses. Send both. On open, a missing kit is installed from that folder.
 - **Patterns:** eight pattern slots (A–H) that switch on the bar line, plus a **song chain** (e.g. A A B C).
   Copy, paste and clear.
 - **Mixer + FX:**

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 (2026-12-14)
+
+- **Drum kits for Beat Lab:**
+  - Import a kit from any folder of samples, with automatic mapping by file and folder name (kick, snare, hh,
+    oh, clap, rim, tom, perc and common abbreviations), a preview button per track and an editable name
+  - Saved kits appear in the new Kit picker next to the style's synth kit; kits can be edited, deleted and opened
+  - Kit sounds are kept separately from the scratch sample library
+  - Per track: the kit sound, the synth, any other sound in the kit, a library sample or any WAV/MP3/FLAC file
+  - Decay and Tone now work on samples too (shorten with a smooth fade; darker/brighter)
+  - Saved beats bundle their kit and drum files in a `<beat> sounds` folder; opening the beat on another computer
+    installs the kit and relinks the files
+- Beat Lab sound previews and track auditions are audible even when a sample loop is the beat
+- Vinyl crackle only plays while the Beat Lab beat is running
+
 ## 1.2.0 (2026-12-14)
 
 - **Beat Lab:** a complete beat maker, replacing the old single built-in loop.

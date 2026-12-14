@@ -152,6 +152,7 @@ std::string Serialize(const Project& p) {
     o << "SPBEAT 1\n";
     o << "bpm " << p.bpm << "\nswing " << p.swing << "\nhumanize " << p.humanize << "\n";
     o << "key " << p.key << "\nscale " << int(p.scale) << "\nstyle " << int(p.style) << "\n";
+    if (!p.kit.empty()) o << "kit " << p.kit << "\n";
     for (int d = 0; d < kDrumTracks; ++d) {
         const DrumParams& q = p.drums[d];
         o << "drum " << d << ' ' << q.tune << ' ' << q.decay << ' ' << q.tone << ' ' << q.level << ' ' << q.pan << ' '
@@ -217,6 +218,7 @@ bool Deserialize(const std::string& text, Project& out, std::string& err) {
         else if (tag == "key") ls >> p.key;
         else if (tag == "scale") { int v; ls >> v; p.scale = Scale(std::clamp(v, 0, int(Scale::Count) - 1)); }
         else if (tag == "style") { int v; ls >> v; p.style = Style(std::clamp(v, 0, int(Style::Count) - 1)); }
+        else if (tag == "kit") p.kit = line.size() > 4 ? line.substr(4) : "";
         else if (tag == "drum") {
             int d;
             ls >> d;

@@ -73,7 +73,10 @@ struct DrumParams {
     float level = 0.8f;
     float pan = 0;
     float send = 0;    // reverb send
-    std::string sample; // library sample key; empty = synthesized
+    // Sound override: "" = the kit's sound for this track (or the synth),
+    // "kitfile:<name>" another file from the current kit, "file:<path>" any audio file,
+    // otherwise a scratch-library sample key.
+    std::string sample;
 };
 
 struct BassParams {
@@ -94,6 +97,7 @@ struct Project {
     int key = 9; // A
     Scale scale = Scale::Minor;
     Style style = Style::BoomBap;
+    std::string kit;             // user drum kit name ("" = the style's synthesized kit)
     DrumParams drums[kDrumTracks];
     BassParams bass;
     KeysParams keys;

@@ -16,6 +16,8 @@ namespace beat {
 
 class BeatStudio {
 public:
+    // Resolves a sound key to a decoded sample. Keys: "kit:<track>" (the user kit's sound for a
+    // drum track), plus whatever DrumParams::sample holds.
     using SampleLookup = std::function<const Sample*(const std::string& key)>;
 
     explicit BeatStudio(uint32_t sampleRate);
@@ -33,6 +35,7 @@ public:
 
     // UI thread, once per frame: publishes the project if it changed.
     void Publish(const SampleLookup& lookup);
+    const Snapshot* Latest() const { return keep_.empty() ? nullptr : keep_.back().get(); }
 
     bool Save(const std::string& path, std::string& err);
     bool Load(const std::string& path, std::string& err);
@@ -49,6 +52,7 @@ public:
 private:
     struct CachedDrum {
         Style kit = Style::Count;
+        const Sample* src = nullptr; // set when the sound is a sample
         float tune = 99, decay = -1, tone = 99;
         std::unique_ptr<std::vector<float>> buf;
     };

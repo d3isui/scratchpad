@@ -288,6 +288,18 @@ void Sequencer::Render(float* out, uint32_t frames, bool playing) {
         KeysOn(p, pt.chords[0].degree ? pt.chords[0] : ChordSlot{1, 1}, 0.8f);
         events_.push_back({now_ + uint64_t(sr * 0.6), 2, 0, 0});
     }
+    uint32_t pv = previewSeq_.load(std::memory_order_acquire);
+    if (pv != seenPreview_) {
+        seenPreview_ = pv;
+        const PreviewReq& q = previewReq_[pv & 3];
+        preview_ = DrumVoice();
+        preview_.active = q.data && q.frames > 1;
+        preview_.data = q.data;
+        preview_.frames = q.frames;
+        preview_.stride = q.stride;
+        preview_.rate = q.rate;
+        preview_.gl = preview_.gr = q.gain;
+    }
     int ab = auditionBass_.exchange(0);
     if (ab || (aud & (1u << kBassTrack))) {
         BassOn(p, ab ? ab - 1000 : 0, 0.85f, false);
@@ -372,6 +384,22 @@ void Sequencer::Render(float* out, uint32_t frames, bool playing) {
             send += x * (v.gl + v.gr) * 0.5f * v.send;
             v.pos += v.rate;
         }
+        if (preview_.active) {
+            DrumVoice& v = preview_;
+            uint32_t idx = uint32_t(v.pos);
+            if (idx + 1 >= v.frames) {
+                v.active = false;
+            } else {
+                float fr = float(v.pos - idx);
+                const float* d = v.data;
+                size_t i0 = size_t(idx) * v.stride, i1 = size_t(idx + 1) * v.stride;
+                float al = d[i0], bl = d[i1];
+                float ar = v.stride == 2 ? d[i0 + 1] : al, br = v.stride == 2 ? d[i1 + 1] : bl;
+                l += (al + (bl - al) * fr) * v.gl;
+                r += (ar + (br - ar) * fr) * v.gr;
+                v.pos += v.rate;
+            }
+        }
         float bx = RenderBass(p) * bassLevel * trackGain_[kBassTrack] * 0.9f;
         l += bx; r += bx;
         float kl, kr;
@@ -401,7 +429,7 @@ void Sequencer::Render(float* out, uint32_t frames, bool playing) {
             l *= gain * makeup;
             r *= gain * makeup;
         }
-        if (crackle > 0) {
+        if (crackle > 0 && running_) { // vinyl noise only while the beat plays
             if (rng_.Uni() < crackle * 0.00035f) crackleEnv_ = 0.04f + 0.12f * rng_.Uni();
             float pop = crackleEnv_ * rng_.Next();
             crackleEnv_ *= 0.92f;

@@ -9,6 +9,7 @@
 
 #include "engine.h"
 #include "input.h"
+#include "kits.h"
 #include "midi_turntable.h"
 #include "beat/studio.h"
 #include "sample.h"
@@ -50,6 +51,7 @@ public:
     int deckIndex = -1;
     int beatSource = -1; // -1 = Beat Lab, otherwise a library sample used as a loop
     std::unique_ptr<beat::BeatStudio> studio;
+    KitManager kits;     // user drum kits (their sounds never appear in the scratch library)
     int view = 0;        // 0 = turntable, 1 = Beat Lab
 
     bool motorOn = false;
@@ -107,6 +109,15 @@ public:
     void NewBeat(beat::Style style);
     std::string beatPath;   // file the current beat was loaded from / saved to
     std::string BeatsDir() const;
+    std::string KitsDir() const;
+    // Drum kits
+    const Sample* LookupSound(const std::string& key); // resolves Beat Lab sound keys (see DrumParams::sample)
+    void SetKit(const std::string& name);              // "" = the style's synth kit
+    void ImportKitDialog();                            // pick a folder; the UI then shows the kit editor
+    void ChooseDrumFileDialog(int track);              // any audio file as one track's sound
+    bool TakeKitImport(std::string& folder);           // UI: a folder picked for import, if any
+    void PreviewSound(const Sample* s, float rate = 1.0f);
+    std::string BundleDirFor(const std::string& beatFile) const; // "<beat> sounds" next to a beat file
     void DoAction(Action a);
     void DoBind(int bind);   // a "press" function from a remappable button (hold functions are ignored)
     void ToggleMotor();
@@ -137,9 +148,14 @@ private:
     std::unique_ptr<RecorderImpl> rec_;
     std::mutex pendingMutex_;
     std::vector<std::string> pending_;
-    std::vector<std::pair<int, std::string>> pendingBeat_; // 0 = load, 1 = save
+    std::vector<std::pair<int, std::string>> pendingBeat_; // 0 = load, 1 = save, 2 = kit folder, 100+t = drum file
+    std::vector<std::string> kitImports_;
+    void BundleSounds(const std::string& beatFile);
+    void ResolveBundledSounds(const std::string& beatFile);
     double nextAutosave_ = 0;
     uint64_t autosavedVersion_ = 0;
     friend void SDLCALL OnBeatDialog(void*, const char* const*, int);
     friend void SDLCALL OnBeatSaveDialog(void*, const char* const*, int);
+    friend void SDLCALL OnKitFolderDialog(void*, const char* const*, int);
+    friend void SDLCALL OnDrumFileDialog(void*, const char* const*, int);
 };

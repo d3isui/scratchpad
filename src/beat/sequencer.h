@@ -31,6 +31,13 @@ public:
     void Restart() { restartReq_.fetch_add(1); }
     void Audition(int track) { auditionMask_.fetch_or(1u << track); }
     void AuditionBass(int degree) { auditionBass_.store(degree + 1000); }
+    // Plays any sound once (e.g. a file in the kit editor). `data` must outlive playback.
+    void Preview(const float* data, uint32_t frames, int stride, float rate, float gain = 0.8f) {
+        uint32_t n = previewSeq_.load(std::memory_order_relaxed) + 1;
+        previewReq_[n & 3] = {data, frames, stride, rate, gain};
+        previewSeq_.store(n, std::memory_order_release);
+    }
+    void StopPreview() { Preview(nullptr, 0, 1, 1.0f, 0.0f); }
 
     // Audio thread: overwrites `stereo` with `frames` frames
     void Render(float* stereo, uint32_t frames, bool playing);
@@ -113,6 +120,11 @@ private:
     uint32_t seenRestart_ = 0;
     std::atomic<uint32_t> auditionMask_{0};
     std::atomic<int> auditionBass_{0};
+    struct PreviewReq { const float* data; uint32_t frames; int stride; float rate, gain; };
+    PreviewReq previewReq_[4] = {};
+    std::atomic<uint32_t> previewSeq_{0};
+    uint32_t seenPreview_ = 0;
+    DrumVoice preview_;
 
     // Transport
     bool running_ = false;
