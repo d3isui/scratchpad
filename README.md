@@ -153,10 +153,15 @@ cmake --build build-win
 | `src/sample.*` | Decoding plus the built-in synthesized sounds. |
 | `src/app.*` | Library, settings, recording, threads. |
 
+## Hardware turntable
+
+ScratchPad also has a DIY turntable: an RP2040 fightstick board plus a rotary encoder for the platter, a fader and
+arcade buttons. It shows up as a USB MIDI device. The firmware, wiring guide and a Mixxx mapping are in
+[`firmware/turntable-rp2040`](firmware/turntable-rp2040).
+
 ## Roadmap
 
 - MIDI / HID output so the same controller can drive Mixxx
-- A dedicated RP2040 + rotary-encoder turntable controller
 - Per-sample cue banks and a "hamster" switch
 
 Contributions are welcome. Open an issue or a pull request.
