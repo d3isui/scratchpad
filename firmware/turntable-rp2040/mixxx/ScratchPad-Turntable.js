@@ -1,6 +1,7 @@
 // Mixxx mapping script for the ScratchPad Turntable (RP2040 + rotary encoder).
 // MIDI: CC 0x10 = platter (relative, 64 = still), CC 0x07/0x27 = 14-bit fader,
-//       notes 0x30-0x3F = buttons (see BUTTONS below). Channel 1.
+//       notes 0x30-0x3F = buttons (see BUTTONS below), note 0x40 = platter touch. Channel 1.
+// Also works with the ScratchPad Touch Android app (phone as a USB MIDI turntable).
 
 var ScratchPadTT = {};
 
@@ -34,7 +35,8 @@ ScratchPadTT.BUTTONS = {
     0x3C: "up",          // Up    library cursor
     0x3D: "beatplay",    // A2    play/pause the other deck (your beat)
     0x3E: "sync",        // L3
-    0x3F: "none"         // R3
+    0x3F: "none",        // R3
+    0x40: "hand"         // platter touch from the ScratchPad Touch phone app (finger on the platter)
 };
 
 // ---------------------------------------------------------------------------

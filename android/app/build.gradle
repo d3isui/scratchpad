@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version follows the ScratchPad desktop app
+def spVersion = '1.4.0'
+def parts = spVersion.tokenize('.').collect { it as int }
+
+android {
+    namespace 'io.github.d3isui.scratchpadtouch'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.d3isui.scratchpadtouch'
+        minSdk 26
+        targetSdk 35
+        versionCode parts[0] * 10000 + parts[1] * 100 + parts[2]
+        versionName spVersion
+    }
+
+    signingConfigs {
+        // A public key, committed on purpose so every build (yours, CI's) can update the installed app.
+        // It proves nothing about who built the APK: only install builds from a source you trust.
+        shared {
+            storeFile file('scratchpad-touch.keystore')
+            storePassword 'scratchpad'
+            keyAlias 'scratchpad'
+            keyPassword 'scratchpad'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.shared
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

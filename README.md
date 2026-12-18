@@ -19,6 +19,7 @@ Grab the latest build from **[Releases](../../releases)**:
 |---|---|---|
 | Windows 10/11 (64-bit) | `ScratchPad-<version>-windows-x64.zip` | Unzip and run `scratchpad.exe`. No installer, no DLLs. |
 | Linux (x86-64) | `ScratchPad-<version>-linux-x86_64.tar.gz` | Extract and run `./scratchpad`. Needs glibc 2.35+ (Ubuntu 22.04 or newer). |
+| Android 8+ (phone turntable) | `ScratchPad-Touch-<version>-android.apk` | Optional. Install on your phone to use its touchscreen as a turntable (see [Phone as a turntable](#phone-as-a-turntable)). |
 
 Windows SmartScreen may warn because the executable isn't code-signed. Click *More info → Run anyway*.
 
@@ -197,12 +198,13 @@ cmake --build build-win
 |---|---|
 | `src/engine.*` | Audio thread. The platter is a critically-damped spring that follows the "hand" while touched and is driven by a motor with start and brake ramps when released. Catmull-Rom playback, speed-aware low-pass, DC blocker, ~0.6 ms fader gate. |
 | `src/input.*` | Turns sticks, triggers, buttons, mouse, keys and the hardware turntable into one "hand rotation" value plus a touch flag and fader gain. It runs on its own ~1 kHz thread, so scratching never waits on rendering. |
-| `src/midi_turntable.*` | USB MIDI input for the ScratchPad Turntable (via RtMidi), with hot-plug. |
+| `src/midi_turntable.*` | USB MIDI input for the ScratchPad Turntable and the ScratchPad Touch phone app (via RtMidi), with hot-plug. |
 | `src/ui.cpp` | The interface: Dear ImGui with custom-drawn widgets. |
 | `src/sample.*` | Decoding plus the built-in synthesized sounds. |
 | `src/beat/*` | Beat Lab: data model and `.spbeat` files, drum kits, style generator, real-time sequencer with bass/keys synths and FX, studio (undo, snapshots, export). |
 | `src/ui_beat.cpp` | The Beat Lab screen. |
 | `src/app.*` | Library, settings, recording, threads. |
+| `android/` | ScratchPad Touch, the Android phone-turntable app (Java, no dependencies). |
 
 ## Hardware turntable
 
@@ -220,6 +222,30 @@ The ScratchPad app connects to it automatically: plug it in and the top bar show
 
 A gamepad and the turntable can be used together. Everything is tunable in **Settings → Turntable**: port, steps per
 turn, direction, touch behaviour, fader direction and button functions.
+
+## Phone as a turntable
+
+**ScratchPad Touch** is an Android app that turns a phone into a USB turntable. Its source is in [`android/`](android).
+Plug the phone into the computer and set its USB mode to **MIDI**. The phone then speaks the same MIDI as the
+hardware turntable, so ScratchPad (and Mixxx, with the mapping above) treat it like one.
+
+- **Platter:** a round record that follows your thumb's angle, one finger turn = one record turn (adjustable), or a
+  **strip** you drag up and down for short, fast strokes. Touching it grabs the record; letting go lets it play on.
+- **Cut pad and fader** for the other thumb, plus Play, Cue, Set cue, Rec, Prev/Next sample, Beat and Mode buttons.
+- Vibration ticks while the record moves, a left-handed layout, and per-mode sensitivity.
+- ScratchPad finds the phone by itself on the *auto* port setting. The phone says hello over MIDI, because its port
+  is named after the phone rather than "ScratchPad". To find it, ScratchPad listens to each other MIDI input for a
+  moment in turn while nothing is connected. On Windows that briefly opens your other MIDI gear too; pick the
+  phone's port (or *Off*) in **Settings → Turntable** if that gets in the way.
+
+1. Install `ScratchPad-Touch-<version>-android.apk` from [Releases](../../releases). Allow installing from your
+   browser or file manager when Android asks.
+2. Connect the phone with a USB-C **data** cable. In the USB notification (*Charging this device via USB*) choose
+   **MIDI**.
+3. Open ScratchPad Touch, then ScratchPad. The toast says *ScratchPad Touch connected*.
+
+A touchscreen adds roughly 10–30 ms before the app even sees your finger, so it feels a little looser than the
+encoder. The app asks Android for every touch sample (not one per frame) to keep it as tight as the phone allows.
 
 ## Roadmap
 

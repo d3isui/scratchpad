@@ -12,8 +12,13 @@ namespace rt { namespace midi { class RtMidiIn; } }
 //   CC 0x10       platter, relative (64 = still)
 //   CC 0x27/0x07  fader, 14-bit (LSB first, MSB completes)
 //   notes 0x30-0x3F  buttons (velocity 0 = release)
+//   note 0x40     platter touch (hand on the record), sent by touchscreen turntables
+//   SysEx F0 7D 'S' 'P' 'T' <version> <counts per rev: 3 x 7 bits> <name...> F7
+//                 "hello", sent about twice a second by the ScratchPad Touch phone app. It lets "auto"
+//                 find a phone whose MIDI port is named after the phone, and sets the platter resolution.
 constexpr int kTurntableButtons = 16;
 constexpr int kTurntableFirstNote = 0x30;
+constexpr int kTurntableTouchNote = 0x40;
 
 const char* TurntableButtonLabel(int i); // e.g. "K1 (B1)"
 
@@ -25,10 +30,12 @@ public:
     ~MidiTurntable();
 
     // Main thread. Connects / reconnects at most every 2 s.
-    // portPref: "auto" (first port with "ScratchPad" in its name), "off", or a port name.
+    // portPref: "auto" (first port with "ScratchPad" in its name, or any port that says hello - other
+    // ports are listened to for 2 s each in turn), "off", or a port name.
     Event Poll(double now, const std::string& portPref);
     std::vector<std::string> ListPorts();
     std::string PortName() const;
+    std::string DeviceName() const; // name from the hello message ("" for the hardware turntable)
     bool Connected() const { return connected_.load(); }
     bool Available() const { return available_; } // false if this system has no MIDI support
     void Close();
@@ -42,6 +49,9 @@ public:
     std::atomic<double> lastMotion{-1e9};  // AppNow() of the last platter step
     std::atomic<float> fader{-1.0f};       // 0..1, or -1 before the first fader message
     std::atomic<uint32_t> held{0};         // bit per button currently down
+    std::atomic<bool> touch{false};        // touch note: hand on the platter
+    std::atomic<int> announcedCpr{0};      // counts per revolution from the hello message (0 = none)
+    std::atomic<bool> helloSeen{false};
     std::atomic<uint32_t> messages{0};
 
 private:
@@ -52,7 +62,10 @@ private:
     double nextScan_ = 0;
     std::string pref_;
     mutable std::mutex m_;
-    std::string portName_;
+    std::string portName_, deviceName_, probeName_;
+    std::atomic<bool> probing_{false};
+    size_t probeNext_ = 0;
+    bool OpenPort(unsigned index, const std::string& name);
     std::vector<int> presses_;
     int faderLsb_ = 0;
 };

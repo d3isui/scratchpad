@@ -4,3 +4,6 @@ out/
 .vscode/
 *.wav
 !samples/*.wav
+android/.gradle/
+android/local.properties
+.kotlin/

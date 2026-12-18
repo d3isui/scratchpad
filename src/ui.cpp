@@ -1159,10 +1159,11 @@ static void TabTurntable(App& app) {
         bool on = app.turntable.Connected();
         ImU32 dot = on ? col::green : col::faint;
         dl->AddCircleFilled(p + ImVec2(S(6), S(10)), S(4.5f), dot, 16);
-        std::string status = on ? "Connected: " + app.turntable.PortName()
+        std::string dev = app.turntable.DeviceName();
+        std::string status = on ? "Connected: " + (dev.empty() ? app.turntable.PortName() : dev + " (" + app.turntable.PortName() + ")")
                            : !app.turntable.Available() ? "MIDI isn't available on this system"
                            : tc.port == "off" ? "Turned off"
-                                              : "Not connected. Plug in a ScratchPad Turntable.";
+                                              : "Not connected. Plug in a ScratchPad Turntable, or a phone running ScratchPad Touch.";
         dl->PushClipRect(p, p + ImVec2(w, S(22)), true);
         dl->AddText(g.ui, S(14), p + ImVec2(S(18), S(2)), on ? col::text : col::dim, status.c_str());
         dl->PopClipRect();

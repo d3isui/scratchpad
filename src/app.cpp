@@ -860,7 +860,11 @@ void App::PollMain() {
 
     // Hardware turntable: hot-plug and button presses
     switch (turntable.Poll(Now(), ui.cfg.tt.port)) {
-        case MidiTurntable::Event::Connected: PushToast("Turntable connected: " + turntable.PortName()); break;
+        case MidiTurntable::Event::Connected: {
+            std::string dev = turntable.DeviceName();
+            PushToast((dev.empty() ? "Turntable" : dev) + " connected: " + turntable.PortName());
+            break;
+        }
         case MidiTurntable::Event::Disconnected: PushToast("Turntable disconnected", true); break;
         default: break;
     }

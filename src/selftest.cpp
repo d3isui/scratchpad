@@ -191,6 +191,23 @@ int RunSelfTest(const char* wavOut) {
         auto presses = tt.TakePresses();
         r.Check(presses.size() == 1 && presses[0] == 0 && in.cfg.tt.buttons[0] == int(Bind::Motor),
                 "K1 press is reported (mapped to motor start/stop)");
+
+        // Phone (ScratchPad Touch): hello sets the resolution, the touch note holds the record
+        const unsigned char hello[] = {0xF0, 0x7D, 'S', 'P', 'T', 1, 0, 0x08, 0x00, 'P', 'h', 'o', 'n', 'e', 0xF7}; // 1024
+        tt.HandleMessage(hello, sizeof hello, t);
+        unsigned char touchOn[3] = {0x90, kTurntableTouchNote, 127}, touchOff[3] = {0x80, kTurntableTouchNote, 0};
+        tt.HandleMessage(touchOn, 3, t);
+        for (int b = 0; b < 40; ++b) { in.Update(t, 0.005, eng); t += 0.005; }
+        bool heldStill = in.touched;
+        double h0 = in.hand;
+        for (int i = 0; i < 16; ++i) { unsigned char cc[3] = {0xB0, 0x10, 64 + 32}; tt.HandleMessage(cc, 3, t); } // 512 counts
+        in.Update(t, 0.001, eng);
+        double moved = in.hand - h0;
+        tt.HandleMessage(touchOff, 3, t);
+        for (int b = 0; b < 40; ++b) { in.Update(t, 0.005, eng); t += 0.005; }
+        r.Check(tt.announcedCpr.load() == 1024 && tt.DeviceName() == "Phone" && std::fabs(moved - 0.5) < 1e-9,
+                "phone hello sets the platter resolution");
+        r.Check(heldStill && !in.touched, "phone touch note holds and releases the record");
         in.turntable = nullptr;
         eng.deckSample = ahh.get();
     }

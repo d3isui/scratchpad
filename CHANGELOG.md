@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 (2026-12-18)
+
+- **ScratchPad Touch**, an Android app that makes a phone a USB MIDI scratch turntable:
+  - Round platter (follows your thumb's angle) or strip (drag up and down), with adjustable sensitivity
+  - Cut pad (cut or open), fader, and Play / Cue / Set cue / Rec / Prev / Next / Beat / Mode buttons
+  - Unbuffered touch input (every touch sample), vibration ticks, left-handed layout, auto-reconnect
+  - Built by CI and attached to releases as `ScratchPad-Touch-<version>-android.apk`
+- ScratchPad finds the phone on the *auto* port setting: other MIDI ports are listened to briefly for its hello.
+  The hello also sets the platter resolution, and a new touch note holds the record while your finger is down.
+- The Mixxx mapping understands the phone's touch note
+
 ## 1.3.0 (2026-12-14)
 
 - **Drum kits for Beat Lab:**

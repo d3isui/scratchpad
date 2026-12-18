@@ -274,6 +274,21 @@
                 <midino>0x3F</midino>
                 <options><script-binding/></options>
             </control>
+            <!-- Platter touch (ScratchPad Touch phone app) -->
+            <control>
+                <group>[Channel1]</group>
+                <key>ScratchPadTT.button</key>
+                <status>0x90</status>
+                <midino>0x40</midino>
+                <options><script-binding/></options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>ScratchPadTT.button</key>
+                <status>0x80</status>
+                <midino>0x40</midino>
+                <options><script-binding/></options>
+            </control>
         </controls>
         <outputs/>
     </controller>

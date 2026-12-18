@@ -280,9 +280,12 @@ void InputSystem::Update(double now, double dt, AudioEngine& eng) {
         if (!ttSynced_) { ttLastCounts_ = ttRpmCounts_ = c; ttRpmTime_ = now; ttSynced_ = true; }
         int64_t d = c - ttLastCounts_;
         ttLastCounts_ = c;
-        if (d != 0 && tc.countsPerRev > 0) hand += double(d) / tc.countsPerRev * (tc.reverse ? -1.0 : 1.0);
+        // A phone announces its own resolution; the hardware uses the setting
+        const int announced = turntable->announcedCpr.load(std::memory_order_acquire);
+        const int cpr = announced > 0 ? announced : tc.countsPerRev;
+        if (d != 0 && cpr > 0) hand += double(d) / cpr * (tc.reverse ? -1.0 : 1.0);
         if (now - ttRpmTime_ >= 0.1) {
-            ttRpm = float(double(c - ttRpmCounts_) / std::max(1, tc.countsPerRev) / (now - ttRpmTime_) * 60.0) *
+            ttRpm = float(double(c - ttRpmCounts_) / std::max(1, cpr) / (now - ttRpmTime_) * 60.0) *
                     (tc.reverse ? -1.0f : 1.0f);
             ttRpmCounts_ = c;
             ttRpmTime_ = now;
@@ -294,7 +297,7 @@ void InputSystem::Update(double now, double dt, AudioEngine& eng) {
             if (tc.buttons[i] == int(Bind::Cut)) ttCut = true;
         }
         bool moving = (now - turntable->lastMotion.load()) * 1000.0 < tc.releaseMs;
-        ttTouched = ttHand || (tc.autoTouch && moving);
+        ttTouched = ttHand || turntable->touch.load(std::memory_order_acquire) || (tc.autoTouch && moving);
         ttFader = turntable->fader.load();
         if (ttFader >= 0) ttPress = tc.faderReverse ? 1.0f - ttFader : ttFader;
     }
